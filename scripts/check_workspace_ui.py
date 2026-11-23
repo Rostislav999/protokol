@@ -142,6 +142,16 @@ SCRIPT = r'''void (async () => {try {
     document.querySelector('#assignment-undo-delete').click();
     await wait(()=>!document.querySelector('.assignment-copy').disabled&&document.querySelectorAll('[data-assignment-item]').length===5);
     assert(JSON.stringify(providers.assignments.snapshot().items)===JSON.stringify(bulkDraft.items),'Repeated undo changed sample order or contents');
+    document.querySelector('#assignment-confirmed').checked=true;
+    document.querySelector('[data-assignment-item="copy-tail"] .assignment-copy-previous').click();
+    const filledDraft=providers.assignments.snapshot();
+    const filled=filledDraft.items.at(-1), previous=bulkDraft.items.at(-2);
+    assert(filledDraft.items.length===5&&filled.id==='copy-tail'&&filled.sample_number==='1419','Copy from previous replaced the identity or number');
+    assert(filled.product_name===previous.product_name&&filled.standard===previous.standard&&filled.sample_weight===previous.sample_weight,'Copy from previous lost sample fields');
+    assert(filled.departments[copyTemplate.department].template_id===copyTemplate.id&&filled.departments[copyTemplate.department].sample_weight==='9 кг','Copy from previous lost the template or manual weight');
+    assert(!document.querySelector('#assignment-confirmed').checked,'Copy from previous retained the batch approval');
+    input(`[data-assignment-item="copy-tail"] [data-dept-weight="${copyTemplate.department}"]`,'8 кг');
+    assert(providers.assignments.snapshot().items.at(-2).departments[copyTemplate.department].sample_weight==='9 кг','Editing the filled sample changed the previous one');
     document.querySelector('[data-assignment-item="copy-tail"] .assignment-remove').click();
     await providers.assignments.restore({initialNumber:'1',items:Array.from({length:99},(_,index)=>({id:'capacity-'+index,product_name:'',standard:'',departments:{}}))});
     assert(document.querySelector('#assignment-undo').hidden,'Deleted samples leaked into a different draft');

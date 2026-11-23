@@ -44,7 +44,7 @@ from .workspace import DraftStore, WorkspaceError, workspace_router
 from .storage_lock import DataAccessMiddleware, data_guard
 from .assignment_library import AssignmentLibrary
 
-VERSION = "1.8.3"
+VERSION = "1.8.4"
 LOG = logging.getLogger(__name__)
 MAX_UPLOAD = 25 * 1024 * 1024
 local_tessdata = ROOT / ".local/tessdata"
