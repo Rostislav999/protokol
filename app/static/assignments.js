@@ -27,15 +27,15 @@
   view.hidden = true;
   view.setAttribute('aria-labelledby', 'assignments-title');
   view.innerHTML = `
-    <div class="page-heading"><div><p class="eyebrow">ЗРАЗКИ → ВІДДІЛЕННЯ → ЗАВДАННЯ</p><h1 id="assignments-title">Завдання на дослідження</h1><p class="subtitle">Назва зразка та нормативний документ визначають потрібні шаблони для кожного відділення.</p></div><button id="assignment-new" class="button secondary">${icon('plus')}Новий акт</button></div>
+    <div class="page-heading"><div><p class="eyebrow">ЗРАЗКИ → ВІДДІЛЕННЯ → ЗАВДАННЯ</p><h1 id="assignments-title">Завдання на дослідження</h1><p class="subtitle">Назва зразка та нормативний документ визначають потрібні шаблони для кожного відділення.</p></div><div class="assignment-heading-actions"><button id="assignment-upload-more" class="button secondary" hidden>${icon('upload')}Завантажити акти</button><button id="assignment-new" class="button secondary">${icon('plus')}Новий акт</button></div></div>
     <div class="assignment-tabs" role="tablist" aria-label="Розділи завдань"><button id="assignment-tab-work" role="tab" aria-selected="true" class="active">Підготовка завдань</button><button id="assignment-tab-library" role="tab" aria-selected="false">Шаблони завдань <span id="assignment-template-count" class="count-pill">—</span></button></div>
     <div id="assignment-load-error" class="notice warning" hidden><p>Не вдалося завантажити налаштування завдань.</p><button id="assignment-retry" class="text-button">Спробувати знову</button></div>
     <div id="assignment-loading" class="panel empty-state" hidden><div class="spinner small"></div><p>Завантажуємо шаблони та лічильник номерів…</p></div>
     <section id="assignment-work" role="tabpanel" aria-labelledby="assignment-tab-work">
       <div id="assignment-upload-panel" class="panel assignment-upload-panel">
-        <div><span class="mini-icon">${icon('file')}</span><h2>Почніть з акта відбору</h2><p>Завантажте акт або передайте зразки з вкладки «Акти відбору». Для кожного зразка перевірте НД та виберіть шаблони відділень.</p></div>
-        <div class="assignment-upload-actions"><button id="assignment-upload" class="button primary">${icon('upload')}Завантажити акт</button><button id="assignment-manual" class="button secondary">Ввести вручну</button></div>
-        <input id="assignment-act-file" type="file" accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff,.docx,.txt" hidden>
+        <div><span class="mini-icon">${icon('file')}</span><h2>Почніть з акта відбору</h2><p>Виберіть один або кілька актів. Кожен файл відкриється в окремому пакеті документів.</p></div>
+        <div class="assignment-upload-actions"><button id="assignment-upload" class="button primary">${icon('upload')}Завантажити акти</button><button id="assignment-manual" class="button secondary">Ввести вручну</button></div>
+        <input id="assignment-act-file" type="file" multiple accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff,.docx,.txt" hidden>
       </div>
       <section id="assignment-processing" class="panel processing" hidden aria-live="polite"><div class="spinner"></div><h2>Читаємо акт відбору</h2><p id="assignment-processing-label">Розпізнаємо назви та нормативні документи…</p><small>Багатосторінковий скан може потребувати кількох хвилин.</small></section>
       <fieldset id="assignment-editor" class="assignment-editor" hidden>
@@ -290,8 +290,8 @@
   });
 
   function blankItem(data = {}) {
-    const departments = Object.fromEntries(DEPTS.map(d => [d.id, {enabled:false, template_id:'', sample_weight:'', weight_edited:false, weight_from_template:false}]));
-    return {id: uid(), product_name:'', standard:'', sample_weight:'', assigned_number:null, sample_number:'', allow_number_reuse:false, number_conflict:null, matches:{}, reviewMatches:{}, matched:false,
+    const departments = Object.fromEntries(DEPTS.map(d => [d.id, {enabled:false, enabled_by_user:false, template_id:'', sample_weight:'', weight_edited:false, weight_from_template:false}]));
+    return {id: uid(), product_name:'', standard:'', sample_weight:'', assigned_number:null, sample_number:'', skipped:false, allow_number_reuse:false, number_conflict:null, matches:{}, reviewMatches:{}, matched:false,
       sources:Object.fromEntries(['product_name','standard','sample_weight'].map(key => [key,{kind:'manual',label:'Введено вручну'}])), ...data, departments};
   }
   function defaultDepartmentWeight(item, departmentId) {
@@ -356,18 +356,28 @@
     const value = Number(state.initialNumber);
     return Number.isInteger(value) && value >= 1 && value <= 2147483647 ? value : null;
   }
+  function activeItems() {
+    return state.items.filter(item => !item.skipped);
+  }
   function previewNumber(index) {
     const reserved = new Set(state.items.flatMap(item => {
-      const value = item.assigned_number || item.sample_number;
+      const value = item.assigned_number || (!item.skipped && item.sample_number);
       return value && Number.isInteger(Number(value)) ? [Number(value)] : [];
     }));
     let candidate = startingNumber();
     for (let i=0;i<=index;i++) {
       const item = state.items[i];
       if (!item) return '—';
+      if (item.skipped) {
+        if (i === index) return item.assigned_number || '—';
+        continue;
+      }
       let value = item.assigned_number || item.sample_number;
       if (!value) {
-        if (candidate===null) return '—';
+        if (candidate === null) {
+          if (i === index) return '—';
+          continue;
+        }
         while(reserved.has(candidate))candidate++;
         value=candidate++;reserved.add(Number(value));
       }
@@ -375,16 +385,17 @@
     }
   }
   let numberRequest=0,numberTimer=null;
-  function requestedNumbers(){return Object.fromEntries(state.items.filter(item=>!item.assigned_number&&item.sample_number&&Number.isInteger(Number(item.sample_number))&&Number(item.sample_number)>=1&&Number(item.sample_number)<=2147483647).map(item=>[item.id,Number(item.sample_number)]));}
+  function requestedNumbers(){return Object.fromEntries(activeItems().filter(item=>!item.assigned_number&&item.sample_number&&Number.isInteger(Number(item.sample_number))&&Number(item.sample_number)>=1&&Number(item.sample_number)<=2147483647).map(item=>[item.id,Number(item.sample_number)]));}
   function updateNumberWarnings(){state.items.forEach((item,index)=>{
     const card=$(itemSelector(item));if(!card)return;
     const label=$('[data-number-reuse-label]',card),message=$('[data-number-conflict]',card);
-    if(label)label.hidden=!item.number_conflict||!!item.assigned_number;
+    if(label)label.hidden=item.skipped||!item.number_conflict||!!item.assigned_number;
     if(message)message.textContent=`Номер ${item.number_conflict} раніше використаний. Оберіть інший або підтвердьте повторне використання.`;
     const box=$('[data-number-reuse]',card);if(box)box.checked=!!item.allow_number_reuse;
     const input=$('[data-assignment-number]',card);
     if(input){input.placeholder=previewNumber(index);input.readOnly=!!item.assigned_number;if(item.assigned_number)input.value=item.assigned_number;}
-  });$$('.assignment-number-preview').forEach((node,index)=>node.textContent=previewNumber(index));}
+    const preview=$('.assignment-number-preview',card);if(preview)preview.textContent=previewNumber(index);
+  });}
   async function hydrateNumbers() {
     const request=++numberRequest;
     if (!state.items.length) {state.numbersChecking=false;state.numberError='';return;}
@@ -488,35 +499,97 @@
     } catch(error) {notice(error.message,true);}
     finally {state.busy=false;$('#assignment-editor').disabled=false;updateReadiness();}
   });
-  $('#assignment-upload').addEventListener('click', () => $('#assignment-act-file').click());
+  const importResults = document.createElement('dialog');
+  importResults.className = 'modal assignment-import-results';
+  importResults.setAttribute('aria-labelledby', 'assignment-import-title');
+  importResults.innerHTML = `<div class="modal-heading"><h2 id="assignment-import-title">Завантаження актів</h2>
+    <button type="button" class="icon-button" data-import-close aria-label="Закрити">×</button></div>
+    <div class="modal-body"><p data-import-summary role="status"></p><ul data-import-list></ul><p data-import-error class="field-error" role="alert" hidden></p></div>
+    <div class="modal-footer"><button type="button" class="button secondary" data-import-close>Закрити</button></div>`;
+  document.body.append(importResults);
+  $$('[data-import-close]',importResults).forEach(button => button.addEventListener('click', () => importResults.close()));
+
+  function showImportResults(results) {
+    const complete = results.filter(result => !result.error);
+    $('[data-import-summary]',importResults).textContent = `Збережено в окремих пакетах: ${complete.length} з ${results.length}.`;
+    $('[data-import-error]',importResults).hidden = true;
+    const list = $('[data-import-list]',importResults);
+    list.replaceChildren(...results.map(result => {
+      const row = document.createElement('li');
+      const label = document.createElement('span');
+      label.textContent = result.error ? `${result.name} — ${result.error}` : result.name;
+      row.append(label);
+      if (!result.error) {
+        const open = document.createElement('button');
+        open.type = 'button';
+        open.className = 'button secondary';
+        open.textContent = 'Відкрити';
+        open.addEventListener('click', async () => {
+          open.disabled = true;
+          try {
+            if (window.OZWorkspace.scope !== result.scope) await window.OZWorkspace.activateScope(result.scope);
+            navigate(); switchTab(false); importResults.close();
+          } catch (error) {
+            const message = $('[data-import-error]',importResults);
+            message.textContent = error.message;
+            message.hidden = false;
+          } finally { open.disabled = false; }
+        });
+        row.append(open);
+      }
+      return row;
+    }));
+    importResults.showModal();
+  }
+
+  ['#assignment-upload','#assignment-upload-more'].forEach(id => $(id).addEventListener('click', () => $('#assignment-act-file').click()));
   $('#assignment-act-file').addEventListener('change', async event => {
-    const file = event.target.files[0];
-    if (!file || state.busy || preparingAct) return;
-    if (file.size > 25 * 1024 * 1024) return notice('Максимальний розмір файла — 25 МБ.', true);
-    if (!/\.(pdf|jpe?g|png|tiff?|docx|txt)$/i.test(file.name)) return notice('Підтримуються PDF, JPG, PNG, TIFF, DOCX і TXT.', true);
+    const files = [...event.target.files];
+    event.target.value = '';
+    if (!files.length || state.busy || preparingAct) return;
     preparingAct = true;
+    const results = [];
+    switchTab(false);
+    updateReadiness();
     try {
-      await window.OZWorkspace.startNewAct(file.name);
-      state.busy = true;
-      $('#assignment-upload-panel').hidden = true;
-      $('#assignment-processing').hidden = false;
-      $('#assignment-processing-label').textContent = `Опрацьовуємо «${file.name}»…`;
-      const form = new FormData();
-      form.append('file', file);
-      const data = await window.OZTasks.run('act',[file],{section:'assignments'});
-      if (state.sourceUrl) URL.revokeObjectURL(state.sourceUrl);
-      state.sourceUrl = URL.createObjectURL(file);
-      await importData(data, file.name);
-    } catch (error) {
-      $('#assignment-processing').hidden = true;
-      $('#assignment-upload-panel').hidden = false;
-      notice(error.message, true);
+      for (const [index, file] of files.entries()) {
+        const invalid = !file.size || file.size > 25 * 1024 * 1024 ? 'Файл порожній або перевищує 25 МБ.' :
+          !/\.(pdf|jpe?g|png|tiff?|docx|txt)$/i.test(file.name) ? 'Підтримуються PDF, JPG, PNG, TIFF, DOCX і TXT.' : '';
+        if (invalid) { results.push({name:file.name, error:invalid}); continue; }
+        let scope;
+        let recognized = false;
+        try {
+          scope = await window.OZWorkspace.startNewAct(file.name, {forceNew:files.length > 1});
+          state.busy = true;
+          $('#assignment-editor').disabled = true;
+          $('#assignment-upload-panel').hidden = true;
+          $('#assignment-processing').hidden = false;
+          $('#assignment-processing-label').textContent = `Файл ${index + 1} з ${files.length} · ${file.name}`;
+          const data = await window.OZTasks.run('act',[file],{section:'assignments', batch:{index:index+1, total:files.length}});
+          recognized = true;
+          if (state.sourceUrl) URL.revokeObjectURL(state.sourceUrl);
+          state.sourceUrl = URL.createObjectURL(file);
+          await importData(data, file.name);
+          await window.OZWorkspace.flushSection('assignments');
+          results.push({name:file.name, scope});
+        } catch (error) {
+          results.push({name:file.name, error:error.message});
+          if (!scope || recognized || error.name === 'AbortError') break;
+        } finally {
+          state.busy = false;
+          $('#assignment-editor').disabled = false;
+          $('#assignment-processing').hidden = true;
+          $('#assignment-upload-panel').hidden = !!state.items.length;
+        }
+      }
     } finally {
-      state.busy = false;
       preparingAct = false;
-      event.target.value = '';
       updateReadiness();
     }
+    if (files.length > 1) {
+      files.slice(results.length).forEach(file => results.push({name:file.name, error:'Обробку не розпочато.'}));
+      showImportResults(results);
+    } else if (results[0]?.error) notice(results[0].error, true);
   });
   $('#assignment-manual').addEventListener('click', async () => {
     if (state.busy || preparingAct) return;
@@ -533,7 +606,7 @@
     preparingAct=true;
     try {await window.OZWorkspace.startNewAct();switchTab(false);}
     catch(error) {notice(error.message,true);}
-    finally {preparingAct=false;}
+    finally {preparingAct=false;updateReadiness();}
   });
   $('#assignment-raw-text').addEventListener('input',event => { state.text=event.target.value; changed(); });
   $('#assignment-reparse').addEventListener('click', async () => {
@@ -575,12 +648,12 @@
     const selectedTemplate = state.templates.find(t => t.id === selection.template_id);
     const needsOverride = needsManualReview(item, department.id);
     return `<section class="assignment-department ${selection.enabled ? 'enabled' : ''}" data-department="${department.id}">
-      <label class="assignment-dept-toggle"><input type="checkbox" data-dept-enabled="${department.id}" ${selection.enabled ? 'checked' : ''}><strong>${department.name}</strong></label>
+      <label class="assignment-dept-toggle" title="Зніміть позначку, щоб пропустити завдання для цього відділення"><input type="checkbox" data-dept-enabled="${department.id}" ${selection.enabled ? 'checked' : ''}><strong>${department.name}</strong></label>
       <div class="assignment-dept-fields" ${selection.enabled ? '' : 'hidden'}><label class="field"><span>Пошук у всій базі відділення</span><input type="search" data-dept-search="${department.id}" placeholder="Назва, НД, синонім або ім’я файла"></label><label class="field"><span>Шаблон завдання *</span><select data-dept-template="${department.id}">${templateOptions(item,department.id)}</select></label>
       ${selectedTemplate ? `<a class="text-button" href="/api/assignments/templates/${encodeURIComponent(selectedTemplate.id)}/download" download>Переглянути Word-шаблон</a>` : ''}
       ${needsOverride ? `<div class="assignment-standard-warning"><strong>Шаблон обрано вручну з усієї бази</strong><br>Зразок: ${esc(item.product_name)}<br>В акті: ${esc(item.standard)}<br>У шаблоні: ${esc(selectedTemplate?.standard || 'не зазначено')}<br>У завданні залишаться НД та методи саме цього шаблону.<label><input type="checkbox" data-dept-override="${department.id}" ${selection.allow_standard_override ? 'checked' : ''}><span>Підтверджую ручний вибір і застосування цього шаблону</span></label></div>` : ''}
       <label class="field"><span>Вага та кількість для відділення</span><input data-dept-weight="${department.id}" value="${esc(selection.sample_weight)}" placeholder="Вага з шаблону або власне значення"><small data-dept-weight-hint="${department.id}">${esc(departmentWeightHint(item, department.id))}</small></label><button type="button" class="text-button" data-dept-weight-reset="${department.id}" ${selection.weight_edited || defaultDepartmentWeight(item, department.id).source === 'common' ? '' : 'hidden'} ${selectedTemplate ? '' : 'disabled'}>Взяти з шаблону</button></div>
-      <p class="assignment-dept-hint ${!matches.length ? 'no-match' : ''}">${!item.product_name.trim() || !item.standard.trim() ? 'Для автоматичного підбору вкажіть назву та НД зразка. Шаблон можна обрати вручну з усієї бази.' : !matches.length ? 'Автоматичного збігу немає. Увімкніть відділення та оберіть потрібний шаблон з усієї бази вручну.' : `Відповідних шаблонів: ${matches.length}. Також доступна вся база відділення для ручного вибору.`}</p>
+      <p class="assignment-dept-hint ${!matches.length ? 'no-match' : ''}">${!selection.enabled && selection.enabled_by_user ? 'Завдання для цього відділення пропущено.' : !item.product_name.trim() || !item.standard.trim() ? 'Для автоматичного підбору вкажіть назву та НД зразка. Шаблон можна обрати вручну з усієї бази.' : !matches.length ? 'Автоматичного збігу немає. Увімкніть відділення та оберіть потрібний шаблон з усієї бази вручну.' : `Відповідних шаблонів: ${matches.length}. Також доступна вся база відділення для ручного вибору.`}</p>
       ${selection.enabled && matches.length ? `<div class="match-actions">${matches.slice(0,2).map(m => `<button type="button" class="match-chip" data-assignment-match="${esc(m.id)}" data-match-department="${department.id}" title="${esc(m.reason || 'Перевірте відповідність шаблону')}"><span>${esc(m.name)}</span><small>Схожість ${Math.round(Number(m.score) * 100)}%</small></button>`).join('')}</div>` : ''}
       </section>`;
   }
@@ -589,11 +662,21 @@
     $('#assignment-item-count').textContent = state.items.length;
     $('#assignment-empty').hidden = state.items.length > 0;
     $('#assignment-items').innerHTML = state.items.map((item, index) => `<article class="panel item-card assignment-item" data-assignment-item="${esc(item.id)}">
-      <div class="item-heading"><div class="item-label"><span class="item-number">${index + 1}</span><div><h3 class="item-title">${esc(item.product_name || 'Новий зразок')}</h3><p class="item-subtitle">Номер зразка: <strong class="assignment-number-preview">${esc(previewNumber(index))}</strong> · той самий для всіх відділень</p></div></div><div class="assignment-item-actions"><button type="button" class="button secondary assignment-copy" aria-label="Копіювати зразок ${index + 1} наступним">Копіювати наступним</button><button type="button" class="text-button assignment-copy-many" aria-label="Додати кілька копій зразка ${index + 1}">Кілька копій…</button><button type="button" class="icon-button danger assignment-remove" aria-label="Видалити зразок ${index + 1}">${icon('trash')}</button></div></div>
+      <div class="item-heading">
+        <div class="item-label"><span class="item-number">${index + 1}</span><div><h3 class="item-title">${esc(item.product_name || 'Новий зразок')}</h3><p class="item-subtitle">${item.skipped ? 'Пропущено · ' : ''}Номер зразка: <strong class="assignment-number-preview">${esc(previewNumber(index))}</strong></p></div></div>
+        <div class="assignment-item-actions">
+          <button type="button" class="text-button assignment-toggle-skip">${item.skipped ? 'Повернути до завдань' : 'Пропустити зразок'}</button>
+          <button type="button" class="button secondary assignment-copy" aria-label="Копіювати зразок ${index + 1} наступним" ${item.skipped ? 'hidden' : ''}>Копіювати наступним</button>
+          <button type="button" class="text-button assignment-copy-many" aria-label="Додати кілька копій зразка ${index + 1}" ${item.skipped ? 'hidden' : ''}>Кілька копій…</button>
+          <button type="button" class="icon-button danger assignment-remove" aria-label="Видалити зразок ${index + 1}">${icon('trash')}</button>
+        </div>
+      </div>
+      <div ${item.skipped ? 'hidden' : ''}>
       <div class="form-grid"><label class="field"><span>Номер зразка</span><input type="number" min="1" max="2147483647" step="1" data-assignment-number value="${esc(item.assigned_number||item.sample_number||'')}" placeholder="${esc(previewNumber(index))}" ${item.assigned_number?'readonly':''}><small>${item.assigned_number?'Уже присвоєний номер зберігається.':'Порожнє поле — автоматична нумерація. Можна вказати номер окремо для цього зразка.'}</small></label></div><label class="confirmation notice warning" data-number-reuse-label ${item.number_conflict&&!item.assigned_number?'':'hidden'}><input type="checkbox" data-number-reuse ${item.allow_number_reuse?'checked':''}><span><span data-number-conflict>Номер ${esc(item.number_conflict)} раніше використаний.</span> Підтверджую повторне використання.</span></label>
       <div class="form-grid"><label class="field wide"><span>Назва зразка *</span><input data-assignment-field="product_name" list="assignment-product-options" value="${esc(item.product_name)}" placeholder="Повне найменування з акта" required>${sourceHint(item,'product_name')}</label><label class="field"><span>НД на відповідність *</span><input data-assignment-field="standard" list="assignment-standard-options" value="${esc(item.standard)}" placeholder="Наприклад, ДСТУ 4450:2005" required>${sourceHint(item,'standard')}</label><label class="field"><span>Спільна вага та кількість (за потреби)</span><input data-assignment-field="sample_weight" value="${esc(item.sample_weight)}" placeholder="Залиште порожнім для ваги з шаблонів"><small>Замінює вагу з шаблонів для відділень без ручних змін.</small>${sourceHint(item,'sample_weight')}</label></div>
       <div class="assignment-match-toolbar"><div class="assignment-match-actions"><button type="button" class="text-button assignment-find">Підібрати за назвою та НД</button>${index ? '<button type="button" class="button secondary assignment-copy-previous">Як у попередньому зразку</button>' : ''}</div><small>Дата видачі: ${esc(displayDate(state.today))}</small></div>
       <div class="assignment-departments">${DEPTS.map(d => renderDepartment(item,d)).join('')}</div>
+      </div>
     </article>`).join('');
     renderProductOptions();
     updateNumberWarnings();updateReadiness();
@@ -632,7 +715,7 @@
         const stillAvailable = state.templates.some(template => template.id === selection.template_id && template.department === department.id);
         if (!stillAvailable) selectDepartmentTemplate(item, department.id, '');
         syncDepartmentWeight(item, department.id);
-        selection.enabled = matches.length > 0 || !!selection.template_id;
+        if (!selection.enabled_by_user) selection.enabled = matches.length > 0 || !!selection.template_id;
         selection.allow_standard_override = false;
       }
       if (render) {
@@ -695,7 +778,9 @@
     if (!item) return;
     if(input.matches('[data-number-reuse]')){item.allow_number_reuse=input.checked;invalidate();updateReadiness();return;}
     if (input.dataset.deptEnabled) {
-      item.departments[input.dataset.deptEnabled].enabled = input.checked;
+      const selection = item.departments[input.dataset.deptEnabled];
+      selection.enabled = input.checked;
+      selection.enabled_by_user = true;
       invalidate(); renderItems();
     } else if (input.dataset.deptTemplate) {
       selectDepartmentTemplate(item, input.dataset.deptTemplate, input.value);
@@ -722,6 +807,16 @@
     if (!card) return;
     const item = state.items.find(v => v.id === card.dataset.assignmentItem);
     if (!item) return;
+    if (event.target.closest('.assignment-toggle-skip')) {
+      if (state.busy || state.numbersChecking) return;
+      item.skipped = !item.skipped;
+      invalidate();
+      renderItems();
+      await hydrateNumbers();
+      renderNumbering();
+      $(`${itemSelector(item)} .assignment-toggle-skip`)?.focus({preventScroll:true});
+      return;
+    }
     if (event.target.closest('.assignment-copy-previous')) {
       const index = state.items.indexOf(item);
       if (index < 1 || state.busy) return;
@@ -828,7 +923,7 @@
     freezeNumbers();
     const copies = Array.from({length:count},(_,index) => {
       const item = {...clone(original), id:uid(), assigned_number:null, sample_number:next === null ? '' : String(next + index),
-        allow_number_reuse:false, number_conflict:null};
+        skipped:false, allow_number_reuse:false, number_conflict:null};
       DEPTS.forEach(department => {item.departments[department.id].allow_standard_override = false;});
       return item;
     });
@@ -863,7 +958,7 @@
     if (state.busy || !state.loaded || !state.items.length) return;
     invalidate();
     let selected = 0;
-    state.items.forEach(item => DEPTS.forEach(department => {
+    activeItems().forEach(item => DEPTS.forEach(department => {
       const choice = item.departments[department.id];
       if (!choice.enabled || choice.template_id) return;
       const candidates = (item.matches[department.id] || []).filter(match => state.templates.some(template => template.id === match.id && template.department === department.id));
@@ -872,20 +967,22 @@
       selected++;
     }));
     renderItems();
-    const unresolved = state.items.reduce((count,item) => count + DEPTS.filter(department => item.departments[department.id].enabled && !item.departments[department.id].template_id).length, 0);
+    const unresolved = activeItems().reduce((count,item) => count + DEPTS.filter(department => item.departments[department.id].enabled && !item.departments[department.id].template_id).length, 0);
     notice(`Обрано однозначних шаблонів: ${selected}. ${unresolved ? `Ще ${unresolved} потребують ручного вибору.` : 'Перевірте дані та підтвердьте їх перед створенням завдань.'}`);
   });
 
   function missing() {
     const issues = [];
+    const active = activeItems();
     if (!state.loaded) issues.push('завантаження налаштувань');
-    if (!state.items.length) issues.push('принаймні один зразок');
-    if (state.items.some(item => !item.assigned_number&&!item.sample_number) && startingNumber() === null) issues.push('початковий номер зразка');
+    if (!active.length) issues.push('принаймні один зразок для видачі');
+    if (active.some(item => !item.assigned_number&&!item.sample_number) && startingNumber() === null) issues.push('початковий номер зразка');
     if(state.numbersChecking)issues.push('перевірка номерів');
     if(state.numberError)issues.push(state.numberError);
     const seenNumbers=new Set();
     let count = 0;
     state.items.forEach((item,index) => {
+      if (item.skipped) return;
       const number=previewNumber(index);
       if(number==='—')issues.push(`зразок ${index+1}: коректний номер`);
       if(seenNumbers.has(number))issues.push(`повторний номер ${number}`);seenNumbers.add(number);
@@ -902,38 +999,44 @@
       });
     });
     issues.push(...(window.OZActReview?.issues('assignments')||[]).filter(issue=>issue.level==='error').map(issue=>issue.message));
-    return {issues,count};
+    return {issues,count,sampleCount:active.length};
   }
   function updateReadiness() {
     window.OZActReview?.update('assignments');
-    const {issues,count} = missing();
+    const {issues,count,sampleCount} = missing();
     const confirmed = $('#assignment-confirmed').checked;
     const ready = !issues.length && confirmed && !state.busy;
     $('#assignment-generate').disabled = !ready;
-    $('#assignment-new').disabled = state.busy;
-    $('#assignment-select-unambiguous').disabled = state.busy || !state.loaded || !state.items.length;
+    $('#assignment-new').disabled = state.busy || preparingAct;
+    $('#assignment-upload-more').hidden = !state.items.length;
+    ['#assignment-upload','#assignment-upload-more','#assignment-manual'].forEach(id => {$(id).disabled=state.busy || preparingAct;});
+    $('#assignment-select-unambiguous').disabled = state.busy || !state.loaded || !sampleCount;
     ['#assignment-add-item','#assignment-add-before','#assignment-add-after-bottom'].forEach(id=>{$(id).disabled=state.busy||state.numbersChecking||state.items.length>=100;});
     $$('.assignment-copy,.assignment-copy-many').forEach(button => {button.disabled=state.busy||state.numbersChecking||state.items.length>=100;});
     $$('.assignment-copy-previous').forEach(button => {button.disabled=state.busy;});
     $$('.assignment-remove').forEach(button => {button.disabled=state.busy||state.numbersChecking;});
+    $$('.assignment-toggle-skip').forEach(button => {button.disabled=state.busy||state.numbersChecking;});
     $('#assignment-undo').hidden = !state.deleted.length;
     const deleted = state.deleted.at(-1)?.item;
     $('#assignment-undo-label').textContent = deleted ? `Видалено: ${deleted.product_name || 'Новий зразок'}. Доступно для відновлення: ${state.deleted.length}.` : '';
     $('#assignment-undo-delete').disabled = state.busy || state.numbersChecking || state.items.length >= 100;
     $('#assignment-generation-help').classList.toggle('ready',ready);
-    $('#assignment-generation-help').textContent = issues.length ? `Потрібно: ${issues.slice(0,3).join('; ')}${issues.length > 3 ? `; ще ${issues.length - 3}` : ''}.` : !confirmed ? 'Підтвердьте перевірку даних і шаблонів.' : state.result ? 'Архів можна завантажити повторно з тими самими номерами.' : `Буде створено ${count} завдань для ${state.items.length} зразків.`;
+    $('#assignment-generation-help').textContent = issues.length ? `Потрібно: ${issues.slice(0,3).join('; ')}${issues.length > 3 ? `; ще ${issues.length - 3}` : ''}.` : !confirmed ? 'Підтвердьте перевірку даних і шаблонів.' : state.result ? 'Архів можна завантажити повторно з тими самими номерами.' : `Буде створено ${count} завдань для ${sampleCount} зразків.`;
     $('#assignment-generate').innerHTML = state.busy ? 'Створюємо завдання…' : `${icon('download')}${state.result ? 'Завантажити повторно' : 'Створити завдання'}`;
   }
   function reviewIssues() {
     const issues = [];
+    const active = activeItems();
     const add = (message,selector,level = 'error') => issues.push({message,selector,level,section:'assignments'});
     if (!state.loaded) add('Не завантажено шаблони та налаштування завдань.','#assignment-retry');
     if (!state.items.length) add('Додайте принаймні один зразок.','#assignment-manual');
-    if (state.items.some(item => !item.assigned_number&&!item.sample_number) && startingNumber() === null) add('Укажіть початковий номер нового зразка.','#assignment-start-number');
+    else if (!active.length) add('Поверніть принаймні один зразок до завдань.','.assignment-toggle-skip');
+    if (active.some(item => !item.assigned_number&&!item.sample_number) && startingNumber() === null) add('Укажіть початковий номер нового зразка.','#assignment-start-number');
     if(state.numbersChecking)add('Триває перевірка номерів зразків.','#assignment-start-number');
     if(state.numberError)add(state.numberError,'#assignment-start-number');
     const seenNumbers=new Set();
     state.items.forEach((item,index) => {
+      if (item.skipped) return;
       const base = itemSelector(item);
       const field = key => `${base} [data-assignment-field="${key}"]`;
       const number=previewNumber(index);
@@ -959,10 +1062,11 @@
   $('#assignment-confirmed').addEventListener('change', updateReadiness);
   $('#assignment-generate').addEventListener('click', async () => {
     if (missing().issues.length || !$('#assignment-confirmed').checked || state.busy) return;
+    const items = activeItems();
     const base = startingNumber();
     const payload = state.result?.payload || {
       job_id:state.jobId, confirmed:true, start_number:base, issuer_id:state.issuerId,
-      items:state.items.map(item => ({id:item.id,product_name:item.product_name.trim(),standard:item.standard.trim(),sample_weight:item.sample_weight.trim(),
+      items:items.map(item => ({id:item.id,product_name:item.product_name.trim(),standard:item.standard.trim(),sample_weight:item.sample_weight.trim(),
         ...(!item.assigned_number&&item.sample_number?{sample_number:Number(item.sample_number),allow_number_reuse:!!item.allow_number_reuse}:{}),
         departments:Object.fromEntries(DEPTS.filter(d => item.departments[d.id].enabled).map(d => [d.id,{template_id:item.departments[d.id].template_id,sample_weight:item.departments[d.id].sample_weight.trim(),allow_standard_override:!!item.departments[d.id].allow_standard_override}]))}))
     };
@@ -978,8 +1082,8 @@
       const next = Number(response.headers.get('X-Next-Sample-Number'));
       let issuedNumbers;
       try { issuedNumbers = JSON.parse(response.headers.get('X-Sample-Numbers') || 'null'); } catch {}
-      if (!Array.isArray(issuedNumbers) || issuedNumbers.length !== state.items.length) issuedNumbers = state.items.map((_,i)=>previewNumber(i));
-      state.items.forEach((item,index) => { item.assigned_number = String(issuedNumbers[index]); });
+      if (!Array.isArray(issuedNumbers) || issuedNumbers.length !== items.length) issuedNumbers = items.map(item=>previewNumber(state.items.indexOf(item)));
+      items.forEach((item,index) => { item.assigned_number = String(issuedNumbers[index]); });
       if (!state.result) state.result = {payload,numbers:issuedNumbers.map(String),date:issued};
       if (Number.isInteger(next) && next > 0) state.nextNumber=next;
       state.today=issued;
@@ -1019,11 +1123,40 @@
   }
   $('#assignment-library-search').addEventListener('input',renderLibrary);
   $('#assignment-library-dept').addEventListener('change',renderLibrary);
+  const contentActions = document.createElement('div');
+  contentActions.className = 'template-content-actions';
+  contentActions.innerHTML = '<button type="button" class="button secondary">Редагувати текст Word</button><button type="button" class="button secondary" data-copy-template>Створити на основі</button>';
+  $('#assignment-template-form .modal-body').prepend(contentActions);
+  contentActions.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    const source = state.editing;
+    if (!button || !source) return;
+    window.OZTemplateEditor.open({url:`/api/assignments/templates/${encodeURIComponent(source.id)}/content`,
+      name:source.name, copy:button.hasAttribute('data-copy-template'), onSaved:async saved => {
+        if (saved.id === source.id) {
+          state.editing = saved;
+          $('#assignment-template-metadata').textContent = `${deptName(saved.department)} · ${saved.standard}`;
+          const matchingChanged = saved.standard !== source.standard || saved.product_name !== source.product_name;
+          for (const item of state.items) {
+            const choice = item.departments[source.department];
+            if (matchingChanged) {
+              item.matches[source.department] = (item.matches[source.department] || []).filter(match => match.id !== source.id);
+              item.reviewMatches[source.department] = (item.reviewMatches[source.department] || []).filter(match => match.id !== source.id);
+            }
+            if (choice.template_id === source.id) choice.allow_standard_override = false;
+          }
+          if (state.items.some(item => item.departments[source.department].template_id === source.id)) invalidate();
+        } else dialog.close();
+        await load();
+        notice(saved.id === source.id ? 'Текст шаблону збережено.' : 'Новий шаблон завдання збережено.');
+      }});
+  });
   function openTemplate(template=null) {
     if (state.busy) return notice('Дочекайтеся завершення поточної операції.', true);
     state.editing=template;
     $('#assignment-template-form').reset();
     $('#assignment-dialog-title').textContent=template?'Редагувати шаблон':'Додати шаблон завдання';
+    contentActions.hidden = !template;
     $('#assignment-template-file-label').hidden=!!template;
     $('#assignment-template-file').required=!template;
     $('#assignment-template-name').value=template?.name||'';
@@ -1087,10 +1220,10 @@
     hasData:() => state.items.length > 0 || !!state.text || !!state.source,
     snapshot:() => state.items.length || state.text || state.source ? ({source:state.source,sourceGroup:state.sourceGroup||'',text:state.text,sourceHadFile:!!state.sourceUrl,warnings:clone(state.warnings),
       initialNumber:state.initialNumber,issuerId:state.issuerId,audit:clone(state.audit),audit_expected:state.audit_expected,
-      items:state.items.map(item => ({id:item.id,source_location:item.source_location||null,product_name:item.product_name,standard:item.standard,sample_weight:item.sample_weight,sample_number:item.sample_number||'',allow_number_reuse:!!item.allow_number_reuse,
+      items:state.items.map(item => ({id:item.id,source_location:item.source_location||null,product_name:item.product_name,standard:item.standard,sample_weight:item.sample_weight,sample_number:item.sample_number||'',skipped:item.skipped,allow_number_reuse:!!item.allow_number_reuse,
         sources:clone(item.sources || {}),departments:Object.fromEntries(DEPTS.map(department => {
           const selection = item.departments[department.id];
-          return [department.id,{enabled:!!selection.enabled,template_id:selection.template_id,sample_weight:selection.sample_weight,
+          return [department.id,{enabled:!!selection.enabled,enabled_by_user:!!selection.enabled_by_user,template_id:selection.template_id,sample_weight:selection.sample_weight,
             weight_edited:!!selection.weight_edited,weight_from_template:!!selection.weight_from_template}];
         }))}))}) : null,
     restore:async data => {
@@ -1107,7 +1240,7 @@
         const id = typeof saved.id === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(saved.id) && !seen.has(saved.id) ? saved.id : uid();
         seen.add(id);
         const item = blankItem({id,source_location:window.OZActReview.cleanLocation(saved.source_location),product_name:String(saved.product_name || '').slice(0,12000),standard:String(saved.standard || '').slice(0,12000),
-          sample_weight:String(saved.sample_weight || '').slice(0,12000),sample_number:String(saved.sample_number||'').slice(0,30),allow_number_reuse:!!saved.allow_number_reuse,sources:saved.sources && typeof saved.sources === 'object' ? clone(saved.sources) : {}});
+          sample_weight:String(saved.sample_weight || '').slice(0,12000),sample_number:String(saved.sample_number||'').slice(0,30),skipped:saved.skipped===true,allow_number_reuse:!!saved.allow_number_reuse,sources:saved.sources && typeof saved.sources === 'object' ? clone(saved.sources) : {}});
         choices.set(id,clone(saved.departments || {}));
         return item;
       });
@@ -1125,6 +1258,7 @@
           const saved=savedDepartments[department.id] || {};
           const selection=item.departments[department.id];
           selection.enabled=!!saved.enabled;
+          selection.enabled_by_user=saved.enabled_by_user===true;
           const valid=state.templates.some(template => template.id === saved.template_id && template.department === department.id);
           selectDepartmentTemplate(item,department.id,valid ? saved.template_id : '');
           if (saved.template_id && !valid) warnings.push(`Зразок «${item.product_name || 'без назви'}»: збережений шаблон (${department.short}) відсутній або належить іншому відділенню.`);

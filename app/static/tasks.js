@@ -22,14 +22,15 @@
     if(files.some(file=>!file.size||file.size>25*1024*1024)||files.reduce((sum,file)=>sum+file.size,0)>100*1024*1024)throw new Error('До 25 МБ на файл і 100 МБ на комплект.');
     busy=true;jobId='';cancelRequested=false;clearTimeout(hideTimer);panel.hidden=false;panel.classList.remove('failed');
     $('[data-task-close]').hidden=true;$('[data-task-report]').hidden=true;$('[data-task-cancel]').hidden=false;$('[data-task-cancel]').disabled=false;
-    update({phase:'Зберігаємо вихідні файли…'});
+    const progress = value => update(options.batch ? {...value, file_index:options.batch.index, files_total:options.batch.total} : value);
+    progress({phase:'Зберігаємо вихідні файли…'});
     try{
       await window.OZWorkspace.ready;
       const section=options.section||operation,context={scope:window.OZWorkspace.scope,section,group:crypto.randomUUID().replaceAll('-','')};
       const sources=[];
       for(let index=0;index<files.length;index++){
         if(cancelRequested)abort();
-        update({phase:'Зберігаємо вихідні файли…',filename:files[index].name,file_index:index+1,files_total:files.length});
+        progress({phase:'Зберігаємо вихідні файли…',filename:files[index].name,file_index:index+1,files_total:files.length});
         const [entry]=await window.OZWorkspace.retainFiles([files[index]],section,'source',context);
         sources.push(entry);
       }
@@ -38,7 +39,7 @@
       let state=await request('/api/tasks/'+operation,{method:'POST',body:form});jobId=state.id;
       let failures=0;
       while(true){
-        update(state);
+        progress(state);
         if(state.status==='completed'){
           if(cancelRequested)abort();
           const result=await request(`/api/tasks/${jobId}/result`);

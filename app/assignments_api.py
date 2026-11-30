@@ -22,6 +22,7 @@ from .documents import TemplateError
 from .numbering import NumberingStore, NumberingError
 from .settings import SettingsStore, SettingsError
 from .printing import PrintError, print_assignments
+from .template_editor import template_content_router
 
 Scope = Literal["", "family", "first_course", "jam", "ready_second_cereals_potatoes", "ready_second_all"]
 
@@ -119,6 +120,7 @@ def assignments_router(directory: Path, settings: SettingsStore | None = None) -
     library = AssignmentLibrary(directory / "assignment_templates")
     numbering = NumberingStore(directory / "numbering.sqlite3")
     settings = settings or SettingsStore(directory)
+    router.include_router(template_content_router(library), prefix="/templates")
 
     @router.get("/templates")
     def templates():

@@ -180,13 +180,18 @@ def check_package(drafts, files, read_file=None):
             add('excel-supplier', f'Протокол №{number}: код постачальника в Excel та акті відрізняється.', 'excel', 'error', number)
     products = {re.sub(r'\W', '', str(item.get('product_name', '')).casefold()) for item in act_items}
     for item in assignments.get('items') or []:
+        if item.get('skipped') is True:
+            continue
         if products and re.sub(r'\W', '', str(item.get('product_name', '')).casefold()) not in products:
             add('assignment-outside-act', f'Зразок «{item.get("product_name", "")}» у завданнях не знайдено в поточному акті.', 'assignments')
     if not any(entry['kind'].startswith('output_') and entry.get('active') for entry in files):
         add('no-output', 'У пакеті ще немає створених документів. Відкрийте роботу й сформуйте потрібні файли.', 'acts')
     else:
         for section, values in sections.items():
-            has_data = bool(values.get('items') or values.get('records') or values.get('letters'))
+            items = values.get('items') or []
+            if section == 'assignments':
+                items = [item for item in items if item.get('skipped') is not True]
+            has_data = bool(items or values.get('records') or values.get('letters'))
             if has_data and not any(entry['section'] == section and entry['kind'].startswith('output_') and entry.get('active') for entry in files):
                 label = {'acts': 'Протоколи', 'assignments': 'Завдання', 'cover_letters': 'Супровідні', 'excel': 'Excel'}.get(section, section)
                 add('missing-output', label + ': дані є в редакторі, але готових файлів у пакеті ще немає.', section)

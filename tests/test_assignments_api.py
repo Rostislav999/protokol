@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 import io
 from pathlib import Path
+import re
 from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
@@ -77,6 +78,49 @@ def test_all_sixty_templates_departments_and_readonly_metadata(client):
     assert {d["id"] for d in result["departments"]} == {"vet", "bacteriology", "chemistry"}
     assert all(t["standard"] for t in result["templates"])
     assert client.get("/api/assignments/numbering").json() == {"next_number": None}
+
+
+def test_edit_assignment_footer_in_place_copy_and_replace(client):
+    payload = request_data(client)
+    item = payload["items"][0]
+    item["departments"] = {"vet": item["departments"]["vet"]}
+    template_id = item["departments"]["vet"]["template_id"]
+    url = f"/api/assignments/templates/{template_id}"
+    original = client.get(url + "/download").content
+    editor = client.get(url + "/content").json()
+    footer = next(p for p in editor["paragraphs"] if p["part"] == "footer" and re.search(r"\d{2}\.\d{2}\.\d{4}", p["text"]))
+    changed_footer = re.sub(r"\d{2}\.\d{2}\.\d{4}", "01.12.2026", footer["text"], count=1)
+    changes = {str(footer["id"]): changed_footer}
+    updated = client.patch(url + "/content", json={"revision": editor["revision"], "changes": changes})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["id"] == template_id
+    edited = client.get(url + "/download").content
+    with ZipFile(io.BytesIO(original)) as before, ZipFile(io.BytesIO(edited)) as after:
+        assert before.namelist() == after.namelist()
+        assert [name for name in before.namelist() if before.read(name) != after.read(name)] == ["word/footer1.xml"]
+
+    generated = client.post("/api/assignments/generate", json=payload)
+    assert generated.status_code == 200, generated.text
+    with ZipFile(io.BytesIO(generated.content)) as batch:
+        document = batch.read(next(name for name in batch.namelist() if name.endswith(".docx")))
+    from app.template_editor import read_template_text
+    assert any("01.12.2026" in p["text"] for p in read_template_text(document)["paragraphs"] if p["part"] == "footer")
+
+    stale = client.patch(url + "/content", json={"revision": editor["revision"], "changes": changes})
+    assert stale.status_code == 409
+    current = client.get(url + "/content").json()
+    copy = client.patch(url + "/content", json={"revision": current["revision"], "copy_name": "Новий бланк"})
+    assert copy.status_code == 200, copy.text
+    copy_id = copy.json()["id"]
+    assert copy_id != template_id and copy.json()["name"] == "Новий бланк"
+    assert client.get(f"/api/assignments/templates/{copy_id}/download").content == edited
+
+    invalid = client.put(url + "/content", data={"revision": current["revision"]}, files={"file": ("broken.docx", b"bad file")})
+    assert invalid.status_code == 422 and client.get(url + "/download").content == edited
+    replaced = client.put(url + "/content", data={"revision": current["revision"]}, files={"file": ("new.docx", original)})
+    assert replaced.status_code == 200, replaced.text
+    assert replaced.json()["id"] == template_id and replaced.json()["filename"] == "new.docx"
+    assert client.get(url + "/download").content == original
 
 
 def test_three_departments_share_sample_number_and_generated_date(client, monkeypatch):

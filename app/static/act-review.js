@@ -37,6 +37,7 @@
       add('Кількість рядків не визначено надійно. Звірте скан і вкажіть кількість зразків за оригіналом.',`#${name}-audit-count`);
     }
     data.items.forEach((item,index)=>{
+      if (name === 'assignments' && item.skipped) return;
       for(const field of ['product_name','standard','manufacture_date','batch_size','sample_weight','seal_number']){
         const value=String(item[field]||'').trim();if(!value)continue;
         const selector=c.adapter.selector(item,field);if(!selector)continue;

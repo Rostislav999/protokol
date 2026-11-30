@@ -317,7 +317,7 @@
     get hasData(){return [...providers.values()].some(provider=>provider.snapshot?.()!=null)||[...drafts.values()].some(item=>item.entry!=null);},
     updatePackage(value){if(value?.id===scope){packageInfo=value;document.dispatchEvent(new CustomEvent('protokol:package-context',{detail:{scope,package:packageInfo}}));}},
     get busy(){return startingAct||scopeBusy();},
-    async startNewAct(title='Новий акт') {
+    async startNewAct(title='Новий акт', {forceNew=false}={}) {
       await ready;
       if (!loaded) throw new Error(loadError || 'Не вдалося завантажити збережену роботу.');
       if (this.busy) throw new Error('Дочекайтеся завершення поточної обробки.');
@@ -325,7 +325,7 @@
       const pendingChanges=[...drafts.values()].filter(item=>item.pending&&item.dirty);
       startingAct=true;panes.forEach(pane=>pane.inert=true);
       try {
-        if (scope !== 'workspace' && !this.hasData) {
+        if (!forceNew && scope !== 'workspace' && !this.hasData) {
           if (packageInfo?.title==='Новий акт' && title!=='Новий акт') {
             const current=packageInfo;
             const updated=await request('/api/packages/'+scope,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({

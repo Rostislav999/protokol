@@ -9,6 +9,10 @@
 .assignment-heading-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .assignment-item-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}.assignment-item-actions .assignment-copy{white-space:normal}
 .assignment-match-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px 15px}
+.assignment-import-results{width:min(650px,calc(100% - 24px))}
+.assignment-import-results ul{list-style:none;margin:12px 0 0;padding:0}
+.assignment-import-results li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)}
+.assignment-import-results li span{overflow-wrap:anywhere}
 .assignment-undo{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:16px 0}.assignment-undo[hidden]{display:none}#assignment-copy-dialog{width:min(560px,calc(100% - 24px))}#assignment-copy-dialog .modal-body{display:grid;gap:16px}#assignment-copy-name{font-weight:600;overflow-wrap:anywhere}
 @media(max-width:720px){.assignment-undo{align-items:stretch;flex-direction:column}}
 @media(max-width:720px){.assignment-item>.item-heading{flex-wrap:wrap}.assignment-item-actions{margin-left:auto}}

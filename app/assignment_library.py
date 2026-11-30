@@ -10,6 +10,7 @@ from uuid import uuid4
 from .assignments_documents import inspect_assignment_template
 from .documents import TemplateError
 from .library import ROOT
+from .template_editor import replace_template_file
 
 DEPARTMENTS = {
     "vet": "Ветеринарно-санітарна експертиза та іхтіопатологія",
@@ -68,7 +69,8 @@ class AssignmentLibrary:
         entry = self.get(template_id)
         return (self.directory / (entry["id"] + ".docx")).read_bytes()
 
-    def add(self, data: bytes, filename: str, name: str, aliases: list[str], department: str, product_scope: str):
+    @staticmethod
+    def _document_fields(data: bytes, department: str) -> dict:
         info = inspect_assignment_template(data)
         actual = info["department"]
         if actual and department and actual != department:
@@ -76,19 +78,36 @@ class AssignmentLibrary:
         department = actual or department
         if department not in DEPARTMENTS:
             raise TemplateError("Укажіть відділення або додайте до документа заголовок відділення.")
-        entry = {"id": uuid4().hex, "name": name.strip() or Path(filename).stem,
-                 "filename": Path(filename).name, "department": department,
-                 "product_name": info["product_name"], "standard": info["standard"],
-                 "sample_weight": info["sample_weight"],
-                 "aliases": aliases, "product_scope": product_scope,
-                 "available_fields": info["available_fields"]}
-        if not entry["standard"]:
+        if not info["standard"]:
             raise TemplateError("Укажіть конкретний НД у Word-шаблоні, щоб програма могла безпечно підібрати завдання.")
+        return {"department": department, "product_name": info["product_name"], "standard": info["standard"],
+                "sample_weight": info["sample_weight"], "available_fields": info["available_fields"]}
+
+    def add(self, data: bytes, filename: str, name: str, aliases: list[str], department: str, product_scope: str):
+        entry = {"id": uuid4().hex, "name": name.strip() or Path(filename).stem,
+                 "filename": Path(filename).name, "aliases": aliases, "product_scope": product_scope,
+                 **self._document_fields(data, department)}
         with self.lock:
             entries = self.all()
-            (self.directory / (entry["id"] + ".docx")).write_bytes(data)
-            self._save([*entries, entry])
+            path = self.directory / (entry["id"] + ".docx")
+            try:
+                path.write_bytes(data)
+                self._save([*entries, entry])
+            except BaseException:
+                path.unlink(missing_ok=True)
+                raise
         return entry
+
+    def save_document(self, template_id: str, data: bytes, *, copy_name=None, filename=None) -> dict:
+        with self.lock:
+            entry = self.get(template_id)
+            filename = Path(filename or entry["filename"]).name
+            if copy_name is not None:
+                return self.add(data, filename, copy_name, entry["aliases"], entry["department"], entry["product_scope"])
+            updated = {**entry, **self._document_fields(data, entry["department"]), "filename": filename}
+            entries = [updated if e["id"] == template_id else e for e in self.all()]
+            replace_template_file(self.directory / (template_id + ".docx"), data, lambda: self._save(entries))
+            return updated
 
     def update(self, template_id: str, values: dict) -> dict:
         with self.lock:

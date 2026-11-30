@@ -1,0 +1,9 @@
+.template-text-editor{width:min(840px,calc(100% - 24px));max-height:92vh}
+.template-text-editor fieldset{border:0;margin:0;padding:0;min-width:0}
+.template-text-editor [data-editor-name]{color:var(--muted);overflow-wrap:anywhere}
+.template-text-tools{display:grid;grid-template-columns:1fr 1fr auto;gap:10px;align-items:end}
+.template-text-help,.template-text-editor [data-editor-matches]{color:var(--muted);font-size:13px;margin:8px 0}
+.template-text-blocks{max-height:42vh;overflow:auto;display:grid;gap:12px;padding:8px 4px}
+.template-text-blocks textarea{width:100%;resize:vertical}
+.template-content-actions{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+@media(max-width:620px){.template-text-tools{grid-template-columns:1fr}.template-text-tools button{justify-self:start}}
