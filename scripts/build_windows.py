@@ -194,7 +194,7 @@ def build(version: str) -> Path:
             source.truncate(large_size)
         upgrade_backups = preserved.parent.with_name("data-backups")
         upgrade_backups.mkdir(exist_ok=True)
-        (upgrade_backups / ".automatic-state.json").write_text('{"app_version":"1.8.4"}', encoding="utf-8")
+        (upgrade_backups / ".automatic-state.json").write_text('{"app_version":"1.8.5"}', encoding="utf-8")
         default_data = Path(os.environ["LOCALAPPDATA"]) / "Protokol/data"
         default_data.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=default_data, prefix="installer-validation-", delete=False) as marker:
@@ -233,7 +233,7 @@ def build(version: str) -> Path:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prepare-only", action="store_true", help="Verify and stage the private Tesseract distribution.")
-    parser.add_argument("--version", default="1.8.5")
+    parser.add_argument("--version", default="1.8.6")
     args = parser.parse_args(argv)
     if os.name != "nt" or platform.machine().lower() not in ("amd64", "x86_64"):
         parser.error("Build on 64-bit Windows; use the Windows installer GitHub Actions workflow.")

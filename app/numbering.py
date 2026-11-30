@@ -10,7 +10,7 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import sqlite3
-from typing import Callable, Iterator
+from typing import Callable, Iterator, Sequence
 
 MAX_SAMPLE_NUMBER = 2_147_483_647
 MAX_SAMPLES_PER_JOB = 100
@@ -92,6 +92,12 @@ class NumberingStore:
                     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS assignment_choices (
+                    product TEXT NOT NULL, standard TEXT NOT NULL, department TEXT NOT NULL,
+                    template_id TEXT NOT NULL, PRIMARY KEY(product, standard, department)
+                )
+            """)
 
     @staticmethod
     def _allow_manual_number_reuse(connection: sqlite3.Connection) -> None:
@@ -157,6 +163,16 @@ class NumberingStore:
         connection = self._connect()
         try:
             return {"next_number": self._next(connection)}
+        finally:
+            connection.close()
+
+    def assignment_choices(self, product: str, standard: str) -> dict[str, str]:
+        connection = self._connect()
+        try:
+            return dict(connection.execute(
+                "SELECT department, template_id FROM assignment_choices WHERE product=? AND standard=?",
+                (product, standard),
+            ))
         finally:
             connection.close()
 
@@ -263,6 +279,7 @@ class NumberingStore:
         payload_hash: str,
         requested_numbers: dict[str, int] | None = None,
         allow_reuse: set[str] | None = None,
+        choices: Sequence[tuple[str, str, str, str]] = (),
     ) -> tuple[bytes, list[str]]:
         """Build and cache documents atomically with their assigned numbers.
 
@@ -357,4 +374,9 @@ class NumberingStore:
             )
             connection.execute("UPDATE numbering_state SET next_number = ? WHERE singleton = 1",
                                (next_number,))
+            if choices:
+                connection.executemany("""
+                    INSERT INTO assignment_choices VALUES (?, ?, ?, ?)
+                    ON CONFLICT(product, standard, department) DO UPDATE SET template_id=excluded.template_id
+                """, choices)
             return archive, numbers

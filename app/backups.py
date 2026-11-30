@@ -122,6 +122,8 @@ def _validate_numbering(path: Path) -> None:
                 "sample_allocations": {"sample_key", "number"},
                 "generation_jobs": {"job_id", "payload_hash", "sample_keys", "numbers", "archive", "created_at"},
             }
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='assignment_choices'").fetchone():
+                required["assignment_choices"] = {"product", "standard", "department", "template_id"}
             for table, columns in required.items():
                 available = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
                 if not columns <= available:

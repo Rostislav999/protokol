@@ -44,7 +44,7 @@ from .workspace import DraftStore, WorkspaceError, workspace_router
 from .storage_lock import DataAccessMiddleware, data_guard
 from .assignment_library import AssignmentLibrary
 
-VERSION = "1.8.5"
+VERSION = "1.8.6"
 LOG = logging.getLogger(__name__)
 MAX_UPLOAD = 25 * 1024 * 1024
 local_tessdata = ROOT / ".local/tessdata"
@@ -346,6 +346,8 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
         # templates through the existing seed ledgers before committing restore.
         Library(stage / "templates")
         AssignmentLibrary(stage / "assignment_templates")
+        from .numbering import NumberingStore
+        NumberingStore(stage / "numbering.sqlite3")
         SettingsStore(stage).all()
         from .preferences import _read, SignerState, Appearance
         _read(stage / 'signers.json', SignerState)

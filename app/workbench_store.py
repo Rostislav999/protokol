@@ -225,6 +225,23 @@ class WorkStore:
                     'sections': {row['section']: {'revision': row['revision'], 'updated_at': row['updated_at'], 'data': _draft_data(json.loads(row['data']), section=row['section'])}
                                  for row in rows if row['data'] is not None}}
 
+    def assignment_queue(self):
+        with self.transaction() as connection:
+            rows = connection.execute("""
+                SELECT p.id, p.title, p.updated_at, d.data
+                FROM packages AS p JOIN package_drafts AS d ON p.id=d.package_id
+                WHERE p.status!='archived' AND d.section='assignments' AND d.data IS NOT NULL
+                ORDER BY p.updated_at DESC, p.id
+            """)
+            outputs = {}
+            for row in connection.execute("""
+                SELECT scope, fingerprint FROM package_files
+                WHERE section='assignments' AND active=1 AND kind IN ('output_word', 'output_pdf')
+            """):
+                outputs.setdefault(row["scope"], set()).add(row["fingerprint"])
+            for row in rows:
+                yield {**dict(row), "data": json.loads(row["data"]), "outputs": outputs.get(row["id"], set())}
+
     def _save_draft(self, connection, package_id, section, data, expected_revision, capture=True):
         if section not in SECTIONS:
             raise WorkbenchError('Невідомий розділ чернетки.')

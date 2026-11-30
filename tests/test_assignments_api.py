@@ -68,6 +68,8 @@ def test_legacy_generations_keep_their_fingerprint_when_manual_numbers_are_unuse
     for item in old['items']:
         item.pop('sample_number')
         item.pop('allow_number_reuse')
+        for selection in item['departments'].values():
+            selection.pop('indicator_edits')
     expected = sha256(json.dumps(old, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     assert assignment_api.generation_fingerprint(values) == expected
 
@@ -78,6 +80,93 @@ def test_all_sixty_templates_departments_and_readonly_metadata(client):
     assert {d["id"] for d in result["departments"]} == {"vet", "bacteriology", "chemistry"}
     assert all(t["standard"] for t in result["templates"])
     assert client.get("/api/assignments/numbering").json() == {"next_number": None}
+
+
+def test_per_assignment_edits_preview_and_remembered_choice_share_generation(client, monkeypatch):
+    from app.template_editor import read_template_text
+
+    monkeypatch.setattr(assignment_api, "kyiv_today", lambda: "2026-11-30")
+    payload = request_data(client)
+    item = payload["items"][0]
+    selection = item["departments"]["vet"]
+    item["departments"] = {"vet": selection}
+    template_id = selection["template_id"]
+    url = f"/api/assignments/templates/{template_id}"
+    original = client.get(url + "/download").content
+    indicators = client.get(url + "/indicators").json()
+    paragraph = indicators["paragraphs"][0]["id"]
+    selection["indicator_edits"] = {"revision": indicators["revision"], "changes": {str(paragraph): "Уточнений показник"}}
+    match_values = {key: item[key] for key in ("product_name", "standard")}
+
+    preview = client.post("/api/assignments/preview", json={"item": {**item, "sample_number": 1397}, "department": "vet"})
+    assert preview.status_code == 200, preview.text
+    assert client.get("/api/assignments/numbering").json()["next_number"] is None
+    assert client.post("/api/assignments/match", json=match_values).json()["remembered"] == {}
+    assert any(p["text"] == "Уточнений показник" for p in read_template_text(preview.content)["paragraphs"])
+
+    result = client.post("/api/assignments/generate", json=payload)
+    assert result.status_code == 200, result.text
+    with ZipFile(io.BytesIO(result.content)) as archive:
+        doc = archive.read(next(name for name in archive.namelist() if name.endswith(".docx")))
+    assert doc == preview.content
+    assert client.get(url + "/download").content == original
+    equivalent = {**match_values, "standard": "ДСТУ 4450 : 2005"}
+    assert client.post("/api/assignments/match", json=equivalent).json()["remembered"] == {"vet": template_id}
+    assert client.post("/api/assignments/match", json={**match_values, "standard": "ДСТУ 4450:2026"}).json()["remembered"] == {}
+
+    footer = next(p for p in read_template_text(original)["paragraphs"] if p["part"] == "footer")
+    selection["indicator_edits"]["changes"] = {str(footer["id"]): "Інший колонтитул"}
+    payload["job_id"] = "reject-unsafe-tweak"
+    payload["start_number"] = 1398
+    rejected = client.post("/api/assignments/generate", json=payload)
+    assert rejected.status_code == 422
+    assert client.get("/api/assignments/numbering").json()["next_number"] == 1398
+
+
+def test_assignment_template_history_compares_and_restores_original(client):
+    payload = request_data(client)
+    template_id = payload["items"][0]["departments"]["vet"]["template_id"]
+    url = f"/api/assignments/templates/{template_id}"
+    original = client.get(url + "/download").content
+    text = client.get(url + "/content").json()
+    part = next(p for p in text["paragraphs"] if p["part"] == "footer")
+    update = {"revision": text["revision"], "changes": {str(part["id"]): part["text"] + " · Історія"}}
+    assert client.patch(url + "/content", json=update).status_code == 200
+    version = client.get(url + "/history").json()["versions"][0]
+    revision_url = url + "/history/" + version["id"]
+    comparison = client.get(revision_url).json()
+    assert "Історія" in comparison["diff"]
+
+    entry = next(x for x in client.get("/api/assignments/templates").json()["templates"] if x["id"] == template_id)
+    assert client.patch(url, json={"name": "Друга назва", "aliases": entry["aliases"]}).status_code == 200
+    assert client.post(revision_url + "/restore", json={"revision": comparison["revision"]}).status_code == 409
+    comparison = client.get(revision_url).json()
+    restored = client.post(revision_url + "/restore", json={"revision": comparison["revision"]})
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["id"] == template_id
+    assert restored.json()["name"] == entry["name"]
+    assert client.get(url + "/download").content == original
+    assert len(client.get(url + "/history").json()["versions"]) == 3
+
+
+def test_assignment_queue_tracks_missing_templates_and_current_outputs(client):
+    import json
+
+    template_id = request_data(client)["items"][0]["departments"]["vet"]["template_id"]
+    sample = {"id": "queue-test", "product_name": "Зразок", "standard": "ДСТУ 4450:2005", "sample_number": "1421",
+              "departments": {"vet": {"enabled": True, "template_id": template_id}}}
+    draft = {"items": [sample, {"id": "not-issued", "skipped": True}]}
+    ready = client.post("/api/packages", json={"title": "Готовий акт", "drafts": {"assignments": draft}}).json()
+    missing = client.post("/api/packages", json={"title": "Акт для підбору", "drafts": {"assignments": {
+        "items": [{**sample, "departments": {"vet": {"enabled": True, "template_id": ""}}}]}}}).json()
+    queue = {act["id"]: act for act in client.get("/api/assignments/queue").json()["acts"]}
+    assert queue[ready["id"]]["status"] == "ready" and queue[ready["id"]]["active"] == 1
+    assert queue[missing["id"]]["status"] == "templates" and queue[missing["id"]]["missing_templates"] == 1
+    output = client.post("/api/workbench/files", data={"scope": ready["id"], "section": "assignments",
+                         "kind": "output_word", "draft": json.dumps(draft)}, files={"file": ("output.zip", b"test file")})
+    assert output.status_code == 200, output.text
+    assert any(row["id"] == ready["id"] and row["status"] == "issued"
+               for row in client.get("/api/assignments/queue").json()["acts"])
 
 
 def test_edit_assignment_footer_in_place_copy_and_replace(client):

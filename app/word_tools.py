@@ -282,7 +282,12 @@ def word_router() -> APIRouter:
             if not raw or len(raw) > MAX_FILE:
                 raise OfficeError('Оберіть Word-файл або ZIP розміром до 25 МБ.')
             data, media_type = await run_in_threadpool(export_pdf, raw, file.filename or '')
-            return Response(data, media_type=media_type, headers={'Cache-Control': 'no-store'})
+            headers = {'Cache-Control': 'no-store'}
+            if media_type == 'application/pdf':
+                import fitz
+                with fitz.open(stream=data, filetype='pdf') as document:
+                    headers['X-Page-Count'] = str(len(document))
+            return Response(data, media_type=media_type, headers=headers)
         except OfficeError as exc:
             raise HTTPException(422, str(exc)) from exc
         finally:

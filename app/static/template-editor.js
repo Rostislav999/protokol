@@ -10,7 +10,7 @@
       <label class="field" data-editor-copy-label hidden><span>Назва нового шаблону</span><input name="copy-name" maxlength="250"></label>
       <label class="field" data-editor-file-label><span>Або замініть Word-файл</span><input name="file" type="file" accept=".docx"></label>
       <fieldset data-editor-text>
-        <label class="field"><span>Частина документа</span><select name="part">
+        <label class="field" data-editor-part><span>Частина документа</span><select name="part">
           <option value="">Увесь документ</option><option value="body">Основний текст</option>
           <option value="header">Верхній колонтитул</option><option value="footer">Нижній колонтитул</option>
         </select></label>
@@ -19,7 +19,7 @@
           <label class="field"><span>Замінити на</span><input name="replacement"></label>
           <button type="button" class="button secondary" data-editor-replace>Замінити всі</button>
         </div>
-        <p class="template-text-help">Оформлення Word зберігається. Залишайте позначки полів у тексті, якщо вони потрібні для автоматичного заповнення.</p>
+        <p class="template-text-help"></p>
         <div class="template-text-blocks" data-editor-blocks role="region" aria-label="Абзаци шаблону"></div>
         <p data-editor-matches role="status"></p>
       </fieldset>
@@ -96,6 +96,13 @@
     status('');
     updateControls();
     try {
+      const changes = Object.fromEntries(session.rows.filter(row => row.input.value !== row.text)
+        .map(row => [row.id, row.input.value]));
+      if (session.draft) {
+        await session.onSaved({revision:session.revision, changes});
+        dialog.close();
+        return;
+      }
       let options;
       if (file.files.length) {
         const body = new FormData();
@@ -103,8 +110,6 @@
         body.append('revision', session.revision);
         options = {method:'PUT', body};
       } else {
-        const changes = Object.fromEntries(session.rows.filter(row => row.input.value !== row.text)
-          .map(row => [row.id, row.input.value]));
         options = {method:'PATCH', headers:{'Content-Type':'application/json'},
           body:JSON.stringify({revision:session.revision, changes, copy_name:session.copy ? copyName.value : null})};
       }
@@ -115,16 +120,19 @@
     finally { saving = false; updateControls(); }
   });
 
-  window.OZTemplateEditor = {async open({url, name, copy=false, onSaved}) {
+  window.OZTemplateEditor = {async open({url, name, copy=false, draft=false, edits=null, onSaved}) {
     if (dialog.open || saving) return;
-    const session = {url, copy, onSaved, rows:[], revision:''};
+    const session = {url, copy, draft, onSaved, rows:[], revision:''};
     current = session;
     form.reset();
     copyName.required = copy;
     if (copy) copyName.value = (name.slice(0, 240) + ' — копія');
     $('[data-editor-copy-label]').hidden = !copy;
-    $('[data-editor-file-label]').hidden = copy;
-    $('#template-text-title').textContent = copy ? 'Створити на основі шаблону' : 'Редагувати текст Word';
+    $('[data-editor-file-label]').hidden = copy || draft;
+    $('[data-editor-part]').hidden = draft;
+    $('.template-text-help').textContent = draft ? 'Правки застосовуються до цього зразка й відділення.' :
+      'Оформлення Word зберігається. Залишайте позначки полів для автоматичного заповнення.';
+    $('#template-text-title').textContent = draft ? 'Показники та методи завдання' : copy ? 'Створити на основі шаблону' : 'Редагувати текст Word';
     $('[data-editor-name]').textContent = name;
     $('[data-editor-blocks]').replaceChildren();
     $('[data-editor-matches]').textContent = 'Завантажуємо текст…';
@@ -143,14 +151,22 @@
         const input = document.createElement('textarea');
         input.rows = paragraph.text.length > 180 ? 3 : 2;
         input.value = paragraph.text;
+        const originalText = input.value;
+        if (edits?.revision === data.revision && Object.hasOwn(edits.changes, paragraph.id)) {
+          input.value = edits.changes[paragraph.id];
+        }
         label.append(title, input);
         blocks.append(label);
-        session.rows.push({...paragraph, text:input.value, label, input});
+        session.rows.push({...paragraph, text:originalText, label, input});
       }
       $('[data-editor-blocks]').append(blocks);
       session.revision = data.revision;
       filter();
       updateControls();
+      if (edits && edits.revision !== data.revision) {
+        status('Шаблон змінився. Перевірте показники перед збереженням. Попередні правки: ' +
+          Object.values(edits.changes).join(' · '));
+      }
       (copy ? copyName : find).focus();
     } catch (error) {
       if (current !== session || !dialog.open) return;
