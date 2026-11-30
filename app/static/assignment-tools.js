@@ -10,15 +10,18 @@
   document.body.append(dialog);
   const $ = selector => dialog.querySelector(selector);
   const content = $('[data-tools-content]');
+  const body = $('.modal-body');
   let current;
-  function open(title) {
+  function open(title, opener) {
     if (dialog.open) return null;
-    const session = {pending:false, pdf:''};
+    if (current) release();
+    const session = {pending:false, opener};
     current = session;
     $('#assignment-tools-title').textContent = title;
     content.replaceChildren();
     status('Завантажуємо…');
     dialog.showModal();
+    body.scrollTop = 0;
     return session;
   }
   function active(session) { return dialog.open && current === session; }
@@ -28,15 +31,26 @@
     node.textContent = message;
     node.hidden = !message;
   }
-  function close() { if (!current?.pending) dialog.close(); }
-  dialog.querySelectorAll('[data-tools-close]').forEach(button => button.onclick = close);
-  dialog.addEventListener('cancel', event => { if (current?.pending) event.preventDefault(); });
-  dialog.addEventListener('close', () => {
-    if (dialog.open) return;
-    if (current?.pdf) URL.revokeObjectURL(current.pdf);
+  function release() {
+    const session = current;
     current = null;
+    session?.request?.abort();
+    if (session?.imageURL) URL.revokeObjectURL(session.imageURL);
+    $('.assignment-draft-preview')?.previewObserver?.disconnect();
     content.replaceChildren();
+    if (session?.opener?.isConnected) session.opener.focus({preventScroll:true});
+  }
+  function close() {
+    if (!dialog.open || current?.pending) return;
+    dialog.close();
+    release();
+  }
+  dialog.querySelectorAll('[data-tools-close]').forEach(button => button.onclick = close);
+  dialog.addEventListener('cancel', event => {
+    event.preventDefault();
+    close();
   });
+  dialog.addEventListener('close', () => { if (!dialog.open && current) release(); });
   async function response(url, options) {
     const result = await fetch(url, options);
     if (!result.ok) {
@@ -54,29 +68,81 @@
     return node;
   }
 
-  async function preview(label, data) {
-    const session = open('Попередній перегляд завдання');
+  async function pdfPreview(session, word, label, office) {
+    const {signal} = session.request;
+    const form = new FormData();
+    form.append('file', word, 'assignment.docx');
+    const pdf = await (await response('/api/word/pdf', {method:'POST',body:form,signal})).blob();
+    if (!active(session)) return;
+
+    const navigation = document.createElement('div');
+    navigation.className = 'assignment-preview-pages';
+    const previous = button('Попередня');
+    const following = button('Наступна');
+    const position = document.createElement('output');
+    navigation.append(previous, position, following);
+    let page = 0, pages = 0;
+
+    async function showPage(number) {
+      previous.disabled = following.disabled = true;
+      status('Завантажуємо…');
+      let url;
+      try {
+        const fields = new FormData();
+        fields.append('file', pdf, 'assignment.pdf');
+        fields.append('page', String(number));
+        const result = await response('/api/word/preview-page', {method:'POST',body:fields,signal});
+        const count = Number(result.headers.get('X-Page-Count'));
+        if (!Number.isInteger(count) || count < number) throw new Error('Не вдалося визначити кількість сторінок PDF.');
+        url = URL.createObjectURL(await result.blob());
+        const image = new Image();
+        image.alt = `Завдання, сторінка ${number}`;
+        image.className = 'assignment-page-image';
+        image.src = url;
+        await image.decode().catch(() => { throw new Error('Не вдалося відобразити сторінку PDF.'); });
+        if (!active(session)) return;
+        if (page) {
+          content.lastElementChild.replaceWith(image);
+        } else {
+          if (count > 1) content.append(navigation);
+          content.append(image);
+        }
+        if (session.imageURL) URL.revokeObjectURL(session.imageURL);
+        session.imageURL = url;
+        page = number;
+        pages = count;
+        position.textContent = `Сторінка ${page} з ${pages}`;
+        status(`${label} · Сторінок ${pages} · ${office.label}`, pages > 1);
+        body.scrollTop = 0;
+      } catch (error) {
+        if (!active(session)) return;
+        if (!page) throw error;
+        status(`Сторінка ${number} не відкрилася. ${error.message}`, true);
+      } finally {
+        if (url && session.imageURL !== url) URL.revokeObjectURL(url);
+        previous.disabled = page <= 1;
+        following.disabled = page >= pages;
+      }
+    }
+
+    previous.onclick = () => showPage(page - 1);
+    following.onclick = () => showPage(page + 1);
+    await showPage(1);
+  }
+
+  async function preview(label, data, opener) {
+    const session = open('Попередній перегляд завдання', opener);
     if (!session) return;
+    session.request = new AbortController();
     try {
-      const word = await (await response('/api/assignments/preview', json(data))).blob();
+      const word = await (await response('/api/assignments/preview', {...json(data), signal:session.request.signal})).blob();
       if (!active(session)) return;
       const office = window.OZOffice?.status || await window.OZOffice?.ready;
+      if (!active(session)) return;
       let notice = '';
       if (office?.available) {
         try {
-          const form = new FormData();
-          form.append('file', word, 'assignment.docx');
-          const result = await response('/api/word/pdf', {method:'POST',body:form});
-          const pdf = await result.blob();
-          if (!active(session)) return;
-          session.pdf = URL.createObjectURL(pdf);
-          const frame = document.createElement('iframe');
-          frame.title = 'Заповнене завдання';
-          frame.className = 'assignment-pdf-preview';
-          frame.src = session.pdf;
-          content.append(frame);
-          const pages = Number(result.headers.get('X-Page-Count'));
-          status(`${label} · Сторінок ${pages} · ${office.label}`, pages > 1);
+          await pdfPreview(session, word, label, office);
           return;
         } catch (error) { notice = ' · ' + error.message; }
       }
@@ -86,6 +152,7 @@
       content.append(pane);
       const pages = await window.OZDocumentPreview.render(await word.arrayBuffer(), pane);
       if (active(session)) status(`${label} · Орієнтовно ${pages} стор.${notice}`, Boolean(notice));
+      else pane.previewObserver?.disconnect();
     } catch (error) { if (active(session)) status(error.message, true); }
   }
 

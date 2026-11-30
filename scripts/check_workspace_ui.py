@@ -28,7 +28,7 @@ SCRIPT = r'''void (async () => {try {
     assert(Object.values(providers.assignments.snapshot().items[0].departments).some(value=>value.sample_weight==='7 кг'),'Package restart lost a manual assignment weight');
     assert((await(await fetch('/api/template-choices')).json()).choices.some(value=>value.template_id==='sample-1053' && value.favorite),'Favorite template was lost on restart');
     assert((await(await fetch('/api/workbench/files?scope='+session.scope)).json()).files.some(value=>value.kind==='source'),'Package lost its original files');
-    console.log('OZ_WORKSPACE_RESULT:'+JSON.stringify({ok:true,checks:['four durable drafts','reload and explicit restore','leading zeroes','manual provenance','confirmation reset','built-in Excel form and legacy draft migration','assignment manual weight','whole-library template selection and search','manual template restore and re-review','searchable template picker with Word preview','dedicated cover letter section','live A4 preview','persistent action bar','cover letter editor before download','cover letter autosave and restore','outgoing register and status changes','saved signer profiles','editable copy from outgoing history','persistent readable text size','appearance preview save cancel and reset','theme accent density and default editor survive restart','unchanged document ink draft and approval','linked date review','isolated document packages','package restart and retained original files','automatic and named letter revisions','favorite and recent templates','technical report without document bodies','keyboard shortcuts','cancellable background imports','printer selection refresh cancellation and no silent fallback','single-sided and double-sided print selection','prepend and append samples without renumbering','manual sample numbers and draft restore','copy next with separate identity and number','independent copied fields and durable drafts','product name autocomplete from the library','bulk copies with count and number limits','undo sample deletion without lost fields or renumbering','standard citation autocomplete without automatic changes','new acts without replacing previous drafts','pending local and concurrent drafts preserved separately','delete active and inactive packages with cancellation','source pages row overlays rotation and zoom','visible field warnings and keyboard jumps','sample count discrepancy blocks export until checked','review evidence survives save without restoring approval','act and protocol previews side by side with independent scales and persisted edits']}));
+    console.log('OZ_WORKSPACE_RESULT:'+JSON.stringify({ok:true,checks:['four durable drafts','reload and explicit restore','leading zeroes','manual provenance','confirmation reset','built-in Excel form and legacy draft migration','assignment manual weight','rendered assignment pages, fallback and wheel scrolling','whole-library template selection and search','manual template restore and re-review','searchable template picker with Word preview','dedicated cover letter section','live A4 preview','persistent action bar','cover letter editor before download','cover letter autosave and restore','outgoing register and status changes','saved signer profiles','editable copy from outgoing history','persistent readable text size','appearance preview save cancel and reset','theme accent density and default editor survive restart','unchanged document ink draft and approval','linked date review','isolated document packages','package restart and retained original files','automatic and named letter revisions','favorite and recent templates','technical report without document bodies','keyboard shortcuts','cancellable background imports','printer selection refresh cancellation and no silent fallback','single-sided and double-sided print selection','prepend and append samples without renumbering','manual sample numbers and draft restore','copy next with separate identity and number','independent copied fields and durable drafts','product name autocomplete from the library','bulk copies with count and number limits','undo sample deletion without lost fields or renumbering','standard citation autocomplete without automatic changes','new acts without replacing previous drafts','pending local and concurrent drafts preserved separately','delete active and inactive packages with cancellation','source pages row overlays rotation and zoom','visible field warnings and keyboard jumps','sample count discrepancy blocks export until checked','review evidence survives save without restoring approval','act and protocol previews side by side with independent scales and persisted edits']}));
     return;
   }
   if (!__RESTORE_PHASE__) {
@@ -315,6 +315,50 @@ SCRIPT = r'''void (async () => {try {
     await wait(()=>document.querySelector('[data-picker-document] .word-page'));
     document.querySelector('[data-picker-apply]').click();
     assert(document.querySelector(`[data-dept-template="${template.department}"]`).value===template.id,'Picker did not apply the selected template');
+    document.dispatchEvent(new CustomEvent('protokol:navigate',{detail:{name:'assignments'}}));
+    const openPreview=document.querySelector(`[data-assignment-preview="${template.department}"]`);
+    const previewModal=document.querySelector('.assignment-tools-modal');
+    const fetchWithPrinter=window.fetch;
+    let corruptPreview=false;
+    window.fetch=(url,options)=>{
+      if(url==='/api/word/status')return Promise.resolve(Response.json({available:true,engine:'word',label:'Microsoft Word'}));
+      if(url==='/api/word/pdf')return Promise.resolve(new Response(pdfSource,{headers:{'Content-Type':'application/pdf','X-Page-Count':'2'}}));
+      if(corruptPreview && url==='/api/word/preview-page')return Promise.resolve(new Response('Broken PNG',{headers:{'Content-Type':'image/png','X-Page-Count':'2'}}));
+      return fetchWithPrinter(url,options);
+    };
+    try {
+      await window.OZOffice.refresh();
+      const visiblePage=number=>{
+        const image=previewModal.querySelector(`img[alt="Завдання, сторінка ${number}"]`);
+        if(!image?.naturalWidth || !image.getBoundingClientRect().width)return null;
+        const sample=document.createElement('canvas').getContext('2d');
+        sample.drawImage(image,image.naturalWidth/2,image.naturalHeight/2,1,1,0,0,1,1);
+        return [...sample.getImageData(0,0,1,1).data].join(',');
+      };
+      openPreview.click();
+      await wait(()=>visiblePage(1));
+      assert(visiblePage(1)==='255,0,0,255','First assignment page is blank or incorrect');
+      previewModal.querySelector('.assignment-preview-pages button:last-child').click();
+      await wait(()=>visiblePage(2));
+      assert(visiblePage(2)==='0,0,255,255','Second assignment page is blank or incorrect');
+      previewModal.querySelector('.modal-footer button').click();
+      assert(!previewModal.open && document.activeElement===openPreview,'Closing the preview did not return focus to the assignment');
+      const assignmentList=document.querySelector('#assignment-items');
+      assignmentList.style.paddingBottom='100vh';
+      window.scrollTo(0,document.scrollingElement.scrollHeight);
+      const beforeWheel=window.scrollY;
+      console.log('OZ_ASSIGNMENT_WHEEL_AFTER_PREVIEW');
+      await wait(()=>window.scrollY<beforeWheel);
+      assignmentList.style.paddingBottom='';
+      corruptPreview=true;
+      openPreview.click();
+      await wait(()=>previewModal.querySelector('.assignment-draft-preview .word-page'));
+      assert(previewModal.querySelector('[data-tools-status]').textContent.includes('Орієнтовно'),'Broken PDF page did not open the Word preview');
+      previewModal.querySelector('.modal-footer button').click();
+    } finally {
+      window.fetch=fetchWithPrinter;
+      await window.OZOffice.refresh();
+    }
     document.dispatchEvent(new CustomEvent('protokol:navigate',{detail:{name:'cover_letters'}}));
     assert(!document.querySelector('#cover_letters-view').hidden,'Dedicated cover letter section did not open');
     const protocol=await fetch('/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({confirmed:true,common:{customer:'Замовник',supplier:'ТОВ «Приклад»',sampling_description:'Одеса'},items:[{id:'cover-fixture',protocol_number:'87-015-3000-1400-2',protocol_date:'02.11.2026',product_name:'Свинина тушкована',template_id:'sample-1053'}]})});
@@ -645,7 +689,8 @@ SCRIPT = r'''void (async () => {try {
 def main() -> int:
     if os.name != 'nt':
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtCore import QCoreApplication, QEvent, QTimer, QUrl
+    from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt, QTimer, QUrl
+    from PySide6.QtGui import QWheelEvent
     from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineScript
     from PySide6.QtWebEngineWidgets import QWebEngineView
     from PySide6.QtWidgets import QApplication
@@ -657,6 +702,14 @@ def main() -> int:
     phase = {"restore": False, "packages": False}
     profile = QWebEngineProfile(application)
 
+    def scroll_assignments_up():
+        target = view.focusProxy() or view
+        position = target.rect().center()
+        event = QWheelEvent(QPointF(position), QPointF(target.mapToGlobal(position)),
+                            QPoint(), QPoint(0, 360), Qt.MouseButton.NoButton,
+                            Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+        QCoreApplication.sendEvent(target, event)
+
     class Page(QWebEnginePage):
         def javaScriptConsoleMessage(self, level, message, line, source):
             if message == "OZ_WORKSPACE_RELOAD":
@@ -665,6 +718,8 @@ def main() -> int:
             elif message == "OZ_PACKAGES_RELOAD":
                 phase["packages"] = True
                 QTimer.singleShot(0, view.reload)
+            elif message == "OZ_ASSIGNMENT_WHEEL_AFTER_PREVIEW":
+                QTimer.singleShot(0, scroll_assignments_up)
             elif message.startswith("OZ_WORKSPACE_RESULT:"):
                 result.update(json.loads(message.split(":", 1)[1]))
                 if not result['ok']:

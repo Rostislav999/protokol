@@ -11,8 +11,11 @@
 .assignment-match-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px 15px}
 .assignment-dept-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}
 .assignment-tools-modal{width:min(900px,calc(100% - 24px))}
-.assignment-pdf-preview{width:100%;height:64vh;border:1px solid var(--line);border-radius:8px}
-.assignment-draft-preview{max-height:64vh;overflow:auto}
+.assignment-tools-modal[open]{display:flex;flex-direction:column;overflow:hidden}
+.assignment-tools-modal .modal-heading,.assignment-tools-modal .modal-footer{flex-shrink:0}
+.assignment-tools-modal .modal-body{min-height:0;overflow:auto;overscroll-behavior:contain}
+.assignment-preview-pages{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:12px;margin-bottom:12px}
+.assignment-page-image{display:block;width:100%;height:auto;background:#fff;border:1px solid var(--line);border-radius:8px}
 .assignment-template-diff{max-height:42vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-subtle);padding:12px;border-radius:8px}
 .assignment-queue-list{list-style:none;padding:0;margin:0}
 .assignment-queue-list li{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}

@@ -8,6 +8,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 from fastapi.testclient import TestClient
 import fitz
+from PIL import Image
 import pytest
 
 from app import cover_letters, word_tools
@@ -124,6 +125,28 @@ def test_pdf_api_without_local_editor_has_clear_fallback(tmp_path, monkeypatch):
         result = client.post('/api/word/pdf', files={'file': ('letter.docx', docx())})
         assert result.status_code == 422
         assert 'Microsoft Word' in result.json()['detail']
+
+
+def test_preview_page_renders_the_requested_pdf_page(tmp_path):
+    source = pdf()
+    with TestClient(create_app(tmp_path)) as client:
+        def preview(data, page):
+            return client.post('/api/word/preview-page', data={'page': page},
+                               files={'file': ('assignment.pdf', data, 'application/pdf')})
+
+        images = []
+        for page in (1, 2):
+            rendered = preview(source, page)
+            assert rendered.status_code == 200
+            assert rendered.headers['content-type'] == 'image/png'
+            assert rendered.headers['x-page-count'] == '2'
+            with Image.open(BytesIO(rendered.content)) as image:
+                assert image.format == 'PNG' and 0 < image.width < image.height <= 2200
+                assert image.getextrema()[0] == (0, 255)
+                images.append(image.tobytes())
+        assert images[0] != images[1]
+        assert preview(source, 3).status_code == 422
+        assert preview(b'%PDF-invalid', 1).status_code == 422
 
 
 def test_libreoffice_can_be_found_in_standard_windows_installation_without_path(tmp_path, monkeypatch):

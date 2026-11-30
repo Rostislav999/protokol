@@ -11,10 +11,11 @@ import subprocess
 import tempfile
 from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
+from .act_review import preview_original
 from .printing import _powershell, _word_registered
 
 MAX_FILE = 25 * 1024 * 1024
@@ -289,6 +290,21 @@ def word_router() -> APIRouter:
                     headers['X-Page-Count'] = str(len(document))
             return Response(data, media_type=media_type, headers=headers)
         except OfficeError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        finally:
+            await file.close()
+
+    @router.post('/preview-page')
+    async def preview_page(file: UploadFile = File(...), page: int = Form(1, ge=1)):
+        try:
+            raw = await file.read(MAX_FILE + 1)
+            if not raw or len(raw) > MAX_FILE or not raw.startswith(b'%PDF-'):
+                raise ValueError('Для перегляду потрібен PDF-файл розміром до 25 МБ.')
+            image, pages = await run_in_threadpool(preview_original, raw, 'preview.pdf', page, max_pages=None)
+            return Response(image, media_type='image/png', headers={
+                'Cache-Control': 'no-store', 'X-Page-Count': str(pages),
+            })
+        except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         finally:
             await file.close()

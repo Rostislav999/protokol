@@ -32,7 +32,7 @@ def add_review(extracted, parsed):
     return parsed
 
 
-def original_image(data, filename, page=1, rotation=0, max_side=2200):
+def original_image(data, filename, page=1, rotation=0, max_side=2200, *, max_pages=MAX_PAGES):
     import fitz
     from PIL import Image, ImageOps
     suffix = Path(filename).suffix.lower()
@@ -40,7 +40,8 @@ def original_image(data, filename, page=1, rotation=0, max_side=2200):
         if suffix == '.pdf':
             with fitz.open(stream=data, filetype='pdf') as document:
                 count = len(document)
-                if document.needs_pass or not 0 < count <= MAX_PAGES or not 1 <= page <= count:
+                if (document.needs_pass or not 1 <= page <= count
+                        or (max_pages is not None and count > max_pages)):
                     raise ValueError('Перевірте номер сторінки та захист PDF.')
                 source = document[page - 1]
                 scale = min(200 / 72, max_side / max(source.rect.width, source.rect.height))
@@ -69,8 +70,8 @@ def original_image(data, filename, page=1, rotation=0, max_side=2200):
         raise ValueError('Не вдалося відкрити сторінку оригіналу. Перевірте файл.') from exc
 
 
-def preview_original(data, filename, page=1, rotation=0):
-    image, count = original_image(data, filename, page, rotation)
+def preview_original(data, filename, page=1, rotation=0, *, max_pages=MAX_PAGES):
+    image, count = original_image(data, filename, page, rotation, max_pages=max_pages)
     result = BytesIO()
     image.save(result, 'PNG')
     return result.getvalue(), count

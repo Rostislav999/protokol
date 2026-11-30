@@ -876,7 +876,7 @@
       if (tools.dataset.assignmentPreview) {
         const number = Number(previewNumber(state.items.indexOf(item)));
         window.OZAssignmentTools.preview(label, {department, issuer_id:state.issuerId,
-          item:assignmentPayload(item, [department], Number.isInteger(number) ? number : null)});
+          item:assignmentPayload(item, [department], Number.isInteger(number) ? number : null)}, tools);
       } else {
         window.OZTemplateEditor.open({url:`/api/assignments/templates/${encodeURIComponent(template.id)}/indicators`,
           name:label, draft:true, edits:selection.indicator_edits, onSaved:edits => {
