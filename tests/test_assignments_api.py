@@ -65,6 +65,7 @@ def test_legacy_generations_keep_their_fingerprint_when_manual_numbers_are_unuse
     import json
     values = assignment_api.AssignmentGeneration.model_validate(request_data(client))
     old = values.model_dump()
+    old.pop('issue_date')
     for item in old['items']:
         item.pop('sample_number')
         item.pop('allow_number_reuse')
@@ -227,6 +228,52 @@ def test_three_departments_share_sample_number_and_generated_date(client, monkey
             assert info["fields"]["issue_date"] == "28.10.2026"
             assert info["fields"]["product_name"] == "Свинина тушкована"
             assert info["fields"]["sample_weight"] == "1,575 кг (3 шт.)"
+
+
+def test_manual_issue_date_preview_export_and_correction_keep_numbers(client, monkeypatch):
+    import json
+
+    monkeypatch.setattr(assignment_api, "kyiv_today", lambda: "2026-10-28")
+    payload = {**request_data(client), "issue_date": "2024-02-29"}
+    preview = client.post("/api/assignments/preview", json={
+        "item": {**payload["items"][0], "sample_number": 1397},
+        "department": "vet", "issue_date": payload["issue_date"],
+    })
+    assert preview.status_code == 200, preview.text
+    assert inspect_assignment_template(preview.content)["fields"]["issue_date"] == "29.02.2024"
+    assert client.get("/api/assignments/numbering").json()["next_number"] is None
+
+    result = client.post("/api/assignments/generate", json=payload)
+    assert result.status_code == 200, result.text
+    assert result.headers["X-Assignment-Date"] == "2024-02-29"
+    with ZipFile(io.BytesIO(result.content)) as archive:
+        docs = [name for name in archive.namelist() if name.endswith(".docx")]
+        assert len(docs) == 3
+        for name in docs:
+            assert inspect_assignment_template(archive.read(name))["fields"]["issue_date"] == "29.02.2024"
+        assert json.loads(archive.read("НУМЕРАЦІЯ.json"))["issue_date"] == "2024-02-29"
+        assert "Дата видачі завдань: 2024-02-29" in archive.read("ПЕРЕВІРИТИ.txt").decode()
+
+    changed = {**payload, "issue_date": "2026-12-01"}
+    assert client.post("/api/assignments/generate", json=changed).status_code == 422
+    assert client.post("/api/assignments/print", json={
+        "generation": changed, "confirmed": True, "printer": "test"
+    }).status_code == 422
+    corrected = client.post("/api/assignments/generate", json={**changed, "job_id": "correction", "start_number": 1398})
+    assert corrected.status_code == 200, corrected.text
+    assert corrected.headers["X-Assignment-Date"] == "2026-12-01"
+    assert corrected.headers["X-Sample-Numbers"] == '["1397"]'
+    assert corrected.headers["X-Next-Sample-Number"] == "1398"
+    assert client.post("/api/assignments/generate", json=payload).content == result.content
+
+
+def test_invalid_issue_date_is_rejected_before_numbering(client):
+    payload = request_data(client)
+    for value in ("", "2025-02-29", "2026-13-01", "20261201", "2026-01-01T00:00:00", 12345):
+        preview = {"item": payload["items"][0], "department": "vet", "issue_date": value}
+        assert client.post("/api/assignments/preview", json=preview).status_code == 422
+        assert client.post("/api/assignments/generate", json={**payload, "issue_date": value}).status_code == 422
+    assert client.get("/api/assignments/numbering").json()["next_number"] is None
 
 
 def test_repeated_download_keeps_original_date_and_numbers(client, monkeypatch):

@@ -1,7 +1,7 @@
 """Assignment generation for three departments with durable sample numbers."""
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from difflib import unified_diff
 from hashlib import sha256
 import io
@@ -58,18 +58,35 @@ class AssignmentItem(BaseModel):
     departments: dict[str, AssignmentSelection] = Field(min_length=1, max_length=3)
 
 
-class AssignmentGeneration(BaseModel):
+def valid_issue_date(value: str) -> bool:
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except (TypeError, ValueError):
+        return False
+
+
+class AssignmentOptions(BaseModel):
+    issuer_id: str = Field(default="", max_length=200)
+    issue_date: str | None = None
+
+    @field_validator("issue_date")
+    @classmethod
+    def check_issue_date(cls, value):
+        if value is not None and not valid_issue_date(value):
+            raise ValueError("Укажіть коректну дату видачі завдання у форматі РРРР-ММ-ДД.")
+        return value
+
+
+class AssignmentGeneration(AssignmentOptions):
     job_id: str = Field(min_length=1, max_length=200)
     confirmed: bool = False
     start_number: int | None = Field(default=None, ge=1, le=2147483647, strict=True)
     items: list[AssignmentItem] = Field(min_length=1, max_length=100)
-    issuer_id: str = Field(default="", max_length=200)
 
 
-class AssignmentPreview(BaseModel):
+class AssignmentPreview(AssignmentOptions):
     item: AssignmentItem
     department: str
-    issuer_id: str = Field(default="", max_length=200)
 
 
 class TemplateRollback(BaseModel):
@@ -110,6 +127,8 @@ class NumberPreview(BaseModel):
 def generation_fingerprint(values):
     # Retain the fingerprint of previously issued jobs when new fields are unused.
     data = values.model_dump()
+    if data["issue_date"] is None:
+        del data["issue_date"]
     for item in data['items']:
         if item.get('sample_number') is None:
             item.pop('sample_number', None)
@@ -139,6 +158,8 @@ def _queue_status(draft, outputs, templates, next_number):
     active = [item for item in items if isinstance(item, dict) and not item.get("skipped")]
     missing = 0
     needs_data = not bool(next_number or draft.get("initialNumber")) and any(not item.get("sample_number") for item in active)
+    if "issueDate" in draft and not valid_issue_date(draft["issueDate"]):
+        needs_data = True
     for item in active:
         needs_data |= not str(item.get("product_name") or "").strip() or not str(item.get("standard") or "").strip()
         departments = item.get("departments")
@@ -178,11 +199,11 @@ def assignments_router(directory: Path, settings: SettingsStore | None = None) -
             raise HTTPException(422, "Шаблон належить іншому відділенню.")
         return template
 
-    def render_selected(item, template, selection, number, today, issuer):
+    def render_selected(item, template, selection, number, issue_date, issuer):
         weight = (selection.sample_weight.strip() if selection.sample_weight is not None
                   else item.sample_weight.strip() or template.get("sample_weight", "").strip())
         fields = {"product_name": item.product_name, "sample_number": number, "sample_weight": weight,
-                  "standard": template["standard"], "issue_date": today}
+                  "standard": template["standard"], "issue_date": issue_date}
         if issuer:
             fields.update(issuer_name=issuer["name"], issuer_position=issuer["position"])
         raw = with_indicator_edits(library.read(template["id"]), selection.indicator_edits)
@@ -313,7 +334,7 @@ def assignments_router(directory: Path, settings: SettingsStore | None = None) -
         try:
             issuer = settings.issuer(values.issuer_id) if values.issuer_id else None
             number = str(values.item.sample_number) if values.item.sample_number is not None else ""
-            data, _ = render_selected(values.item, template, selection, number, kyiv_today(), issuer)
+            data, _ = render_selected(values.item, template, selection, number, values.issue_date or kyiv_today(), issuer)
         except (SettingsError, TemplateError, FileNotFoundError) as exc:
             raise HTTPException(422, str(exc)) from exc
         return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -392,11 +413,11 @@ def assignments_router(directory: Path, settings: SettingsStore | None = None) -
                         raise HTTPException(422, f"Позиція {index}: шаблон не знайдено автоматично. Підтвердьте ручний вибір шаблону; у завданні залишаться його НД та методи.")
                 selected.append((index - 1, department, template, selection))
                 choices.append((normalize(item.product_name), normalize_standard(item.standard), department, template["id"]))
-        today = kyiv_today()
+        issue_date = values.issue_date or kyiv_today()
 
         def builder(numbers: list[str]) -> bytes:
             output = io.BytesIO()
-            summary = [f"Дата видачі завдань: {today} (Europe/Kyiv).", "Один номер зразка використовується для всіх його відділень.",
+            summary = [f"Дата видачі завдань: {issue_date} (Europe/Kyiv).", "Один номер зразка використовується для всіх його відділень.",
                        "Показники та методи взято з обраних шаблонів з урахуванням правок окремих завдань.", ""]
             if issuer:
                 summary.insert(2, "Сформулював та видав завдання: " + " ".join(value for value in
@@ -404,7 +425,7 @@ def assignments_router(directory: Path, settings: SettingsStore | None = None) -
             with ZipFile(output, "w", ZIP_DEFLATED) as bundle:
                 for item_index, department, template, selection in selected:
                     item = values.items[item_index]
-                    data, weight = render_selected(item, template, selection, numbers[item_index], today, issuer)
+                    data, weight = render_selected(item, template, selection, numbers[item_index], issue_date, issuer)
                     safe_name = re.sub(r"[^\w .-]", "_", item.product_name, flags=re.U)[:80].strip('. ')
                     department_name = {"vet": "Ветсан", "bacteriology": "Бактеріологія", "chemistry": "Хімтокс"}[department]
                     filename = f"{numbers[item_index]} {department_name} {safe_name}.docx"
@@ -413,7 +434,7 @@ def assignments_router(directory: Path, settings: SettingsStore | None = None) -
                                     "Вибір шаблону: " + ("ручний, підтверджений" if selection.allow_standard_override else "за рекомендацією"),
                                     "Вага: " + (weight or "[НЕ ЗАПОВНЕНО]"), ""])
                 bundle.writestr("ПЕРЕВІРИТИ.txt", "\n".join(summary))
-                bundle.writestr("НУМЕРАЦІЯ.json", json.dumps({"issue_date": today, "issuer": issuer, "samples": [
+                bundle.writestr("НУМЕРАЦІЯ.json", json.dumps({"issue_date": issue_date, "issuer": issuer, "samples": [
                     {"id": item.id, "number": number, "product_name": item.product_name}
                     for item, number in zip(values.items, numbers)]}, ensure_ascii=False, indent=2))
             return output.getvalue()

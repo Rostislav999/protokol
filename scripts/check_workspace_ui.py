@@ -28,7 +28,7 @@ SCRIPT = r'''void (async () => {try {
     assert(Object.values(providers.assignments.snapshot().items[0].departments).some(value=>value.sample_weight==='7 кг'),'Package restart lost a manual assignment weight');
     assert((await(await fetch('/api/template-choices')).json()).choices.some(value=>value.template_id==='sample-1053' && value.favorite),'Favorite template was lost on restart');
     assert((await(await fetch('/api/workbench/files?scope='+session.scope)).json()).files.some(value=>value.kind==='source'),'Package lost its original files');
-    console.log('OZ_WORKSPACE_RESULT:'+JSON.stringify({ok:true,checks:['four durable drafts','reload and explicit restore','leading zeroes','manual provenance','confirmation reset','built-in Excel form and legacy draft migration','assignment manual weight','rendered assignment pages, fallback and wheel scrolling','whole-library template selection and search','manual template restore and re-review','searchable template picker with Word preview','dedicated cover letter section','live A4 preview','persistent action bar','cover letter editor before download','cover letter autosave and restore','outgoing register and status changes','saved signer profiles','editable copy from outgoing history','persistent readable text size','appearance preview save cancel and reset','theme accent density and default editor survive restart','unchanged document ink draft and approval','linked date review','isolated document packages','package restart and retained original files','automatic and named letter revisions','favorite and recent templates','technical report without document bodies','keyboard shortcuts','cancellable background imports','printer selection refresh cancellation and no silent fallback','single-sided and double-sided print selection','prepend and append samples without renumbering','manual sample numbers and draft restore','copy next with separate identity and number','independent copied fields and durable drafts','product name autocomplete from the library','bulk copies with count and number limits','undo sample deletion without lost fields or renumbering','standard citation autocomplete without automatic changes','new acts without replacing previous drafts','pending local and concurrent drafts preserved separately','delete active and inactive packages with cancellation','source pages row overlays rotation and zoom','visible field warnings and keyboard jumps','sample count discrepancy blocks export until checked','review evidence survives save without restoring approval','act and protocol previews side by side with independent scales and persisted edits']}));
+    console.log('OZ_WORKSPACE_RESULT:'+JSON.stringify({ok:true,checks:['four durable drafts','reload and explicit restore','leading zeroes','manual provenance','confirmation reset','built-in Excel form and legacy draft migration','assignment manual weight','assignment issue date and draft restore','rendered assignment pages, fallback and wheel scrolling','whole-library template selection and search','manual template restore and re-review','searchable template picker with Word preview','dedicated cover letter section','live A4 preview','persistent action bar','cover letter editor before download','cover letter autosave and restore','outgoing register and status changes','saved signer profiles','editable copy from outgoing history','persistent readable text size','appearance preview save cancel and reset','theme accent density and default editor survive restart','unchanged document ink draft and approval','linked date review','isolated document packages','package restart and retained original files','automatic and named letter revisions','favorite and recent templates','technical report without document bodies','keyboard shortcuts','cancellable background imports','printer selection refresh cancellation and no silent fallback','single-sided and double-sided print selection','prepend and append samples without renumbering','manual sample numbers and draft restore','copy next with separate identity and number','independent copied fields and durable drafts','product name autocomplete from the library','bulk copies with count and number limits','undo sample deletion without lost fields or renumbering','standard citation autocomplete without automatic changes','new acts without replacing previous drafts','pending local and concurrent drafts preserved separately','delete active and inactive packages with cancellation','source pages row overlays rotation and zoom','visible field warnings and keyboard jumps','sample count discrepancy blocks export until checked','review evidence survives save without restoring approval','act and protocol previews side by side with independent scales and persisted edits']}));
     return;
   }
   if (!__RESTORE_PHASE__) {
@@ -86,6 +86,17 @@ SCRIPT = r'''void (async () => {try {
       {id:'copy-tail',product_name:'Інший зразок',standard:'Інший НД',sample_number:'1419',departments:{}}
     ]});
     document.dispatchEvent(new CustomEvent('protokol:navigate',{detail:{name:'assignments'}}));
+    const issueInput=document.querySelector('#assignment-issue-date');
+    const kyivDate=issueInput.value;
+    assert(kyivDate && issueInput.type==='date' && !issueInput.readOnly,'No editable default assignment date');
+    document.querySelector('#assignment-confirmed').checked=true;
+    input('#assignment-issue-date','2024-02-29');
+    assert(!document.querySelector('#assignment-confirmed').checked,'Changing issue date kept approval');
+    assert([...document.querySelectorAll('[data-issue-date]')].filter(el=>el.textContent==='29.02.2024').length===2,'Sample dates did not update');
+    input('#assignment-issue-date','');
+    assert(providers.assignments.issues().some(issue=>issue.selector==='#assignment-issue-date'),'Empty issue date accepted');
+    document.querySelector('#assignment-date-today').click();
+    assert(issueInput.value===kyivDate && !('issueDate' in providers.assignments.snapshot()),'Kyiv date reset failed');
     const copySource=document.querySelector('[data-assignment-item="copy-source"]');
     const nameInput=copySource.querySelector('[data-assignment-field="product_name"]');
     assert(nameInput.list?.options.length>0,'Product name has no autocomplete library');
@@ -316,11 +327,13 @@ SCRIPT = r'''void (async () => {try {
     document.querySelector('[data-picker-apply]').click();
     assert(document.querySelector(`[data-dept-template="${template.department}"]`).value===template.id,'Picker did not apply the selected template');
     document.dispatchEvent(new CustomEvent('protokol:navigate',{detail:{name:'assignments'}}));
+    input('#assignment-issue-date','2024-02-29');
     const openPreview=document.querySelector(`[data-assignment-preview="${template.department}"]`);
     const previewModal=document.querySelector('.assignment-tools-modal');
     const fetchWithPrinter=window.fetch;
-    let corruptPreview=false;
+    let corruptPreview=false, previewDate;
     window.fetch=(url,options)=>{
+      if(url==='/api/assignments/preview')previewDate=JSON.parse(options.body).issue_date;
       if(url==='/api/word/status')return Promise.resolve(Response.json({available:true,engine:'word',label:'Microsoft Word'}));
       if(url==='/api/word/pdf')return Promise.resolve(new Response(pdfSource,{headers:{'Content-Type':'application/pdf','X-Page-Count':'2'}}));
       if(corruptPreview && url==='/api/word/preview-page')return Promise.resolve(new Response('Broken PNG',{headers:{'Content-Type':'image/png','X-Page-Count':'2'}}));
@@ -337,6 +350,7 @@ SCRIPT = r'''void (async () => {try {
       };
       openPreview.click();
       await wait(()=>visiblePage(1));
+      assert(previewDate==='2024-02-29','Manual date missing from assignment preview');
       assert(visiblePage(1)==='255,0,0,255','First assignment page is blank or incorrect');
       previewModal.querySelector('.assignment-preview-pages button:last-child').click();
       await wait(()=>visiblePage(2));
@@ -521,6 +535,7 @@ SCRIPT = r'''void (async () => {try {
     assert(providers.excel.snapshot().legacyTemplateName==='old.xlsx','Legacy workbook notice was lost after restart');
     assert(!document.querySelector('#excel-legacy-template').hidden,'Legacy workbook migration notice is hidden');
     const selection=Object.values(providers.assignments.snapshot().items[0].departments).find(value=>value.enabled);
+    assert(document.querySelector('#assignment-issue-date').value==='2024-02-29','Manual issue date did not restore');
     assert(selection.sample_weight==='7 кг' && selection.weight_edited,'Manual assignment weight did not restore');
     assert(selection.template_id,'Manual template choice did not restore');
     const manualReview=document.querySelector('[data-dept-override]');

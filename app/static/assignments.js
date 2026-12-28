@@ -13,7 +13,7 @@
   ];
   const state = {
     templates: [], items: [], loaded: false, loading: false, busy: false, source: '', sourceUrl: '',
-    text: '', today: '', nextNumber: null, initialNumber: '', jobId: uid(), result: null, editing: null,
+    text: '', today: '', issueDate: null, nextNumber: null, initialNumber: '', jobId: uid(), result: null, editing: null,
     issuers: [], issuerId: '', warnings: [], numbersChecking:false, numberError:'', deleted:[], audit:null, audit_expected:null
   };
   const clone = value => JSON.parse(JSON.stringify(value));
@@ -48,7 +48,11 @@
           <div class="panel-heading"><div><h2>Номери та дата видачі</h2><p>Один номер зразка використовується в усіх його завданнях.</p></div><span class="subtle-tag">ЛІЧИЛЬНИК ЗБЕРІГАЄТЬСЯ</span></div>
           <div class="form-grid">
             <label class="field"><span id="assignment-start-label">Перший номер зразка *</span><input id="assignment-start-number" type="number" min="1" max="2147483647" step="1" inputmode="numeric" placeholder="Наприклад, 1401"><small id="assignment-number-hint">Вкажіть початковий номер один раз. Після створення завдань програма продовжить нумерацію.</small></label>
-            <div class="field"><span>Дата видачі завдань</span><output id="assignment-today" class="assignment-readonly">—</output><small>Поточна дата за київським часом. Встановлюється програмою під час створення.</small></div>
+            <div class="field">
+              <span><label for="assignment-issue-date">Дата видачі завдань *</label></span>
+              <input id="assignment-issue-date" type="date" required max="9999-12-31" aria-describedby="assignment-date-hint">
+              <small id="assignment-date-hint">Одна дата для всіх зразків і відділень цього акта. <button id="assignment-date-today" type="button" class="text-button">Сьогодні за Києвом</button></small>
+            </div>
           </div>
           <div class="assignment-number-footer"><p id="assignment-next-label"></p><button id="assignment-change-next" type="button" class="text-button" hidden>Задати початковий номер</button></div>
           <div class="assignment-number-footer"><p id="assignment-issuer-summary">Особа, яка сформулювала та видала завдання: з обраного шаблону.</p><button id="assignment-open-issuer" type="button" class="button secondary">Хто видає завдання</button></div>
@@ -422,6 +426,21 @@
     } catch (error) {if(request===numberRequest){state.numberError=`Не вдалося перевірити номери зразків: ${error.message}`;notice(state.numberError,true);}}
     finally{if(request===numberRequest){state.numbersChecking=false;updateNumberWarnings();updateReadiness();}}
   }
+  // null keeps the automatic Kyiv date. An empty edit must be corrected before export.
+  const issueDateInput = $('#assignment-issue-date');
+  const issueDate = () => state.issueDate ?? state.today;
+  function setIssueDate(value) {
+    state.issueDate = value;
+    $$('[data-issue-date]').forEach(node => { node.textContent = displayDate(issueDate()); });
+    invalidate();
+    updateReadiness();
+  }
+  issueDateInput.addEventListener('input', () => setIssueDate(issueDateInput.validity.valid ? issueDateInput.value : ''));
+  $('#assignment-date-today').addEventListener('click', () => {
+    issueDateInput.value = state.today;
+    setIssueDate(null);
+  });
+
   function renderNumbering() {
     const input = $('#assignment-start-number');
     const existing = state.nextNumber !== null;
@@ -429,7 +448,7 @@
     input.value = existing ? state.nextNumber : state.initialNumber;
     $('#assignment-start-label').textContent = existing ? 'Початковий номер для нових зразків' : 'Перший номер зразка *';
     $('#assignment-number-hint').textContent = existing ? 'Кнопкою «Задати початковий номер» можна вказати будь-яке додатне число, зокрема менше. Уже створені зразки збережуть свої номери; ручний вибір може повторити раніше використаний номер.' : 'Вкажіть будь-який додатний початковий номер. Лічильник збережеться лише після успішного створення завдань.';
-    $('#assignment-today').textContent = displayDate(state.today);
+    issueDateInput.value = issueDate();
     $('#assignment-change-next').hidden = !existing;
     $('#assignment-next-label').textContent = existing ? `У збереженому лічильнику наступний номер: ${state.nextNumber}.` : 'Лічильник ще не налаштовано.';
   }
@@ -463,7 +482,8 @@
     copyTargetId = null;
     if (copyDialog.open) copyDialog.close();
   }
-  async function importData(data, source) {
+  async function importData(data, source, issueDate = null) {
+    state.issueDate = issueDate;
     clearSampleHistory();
     const manual = !source || source === 'Ручне введення';
     state.items = (data.items || []).map(item => blankItem({id:item.id || uid(), product_name:item.product_name || '', standard:item.standard || '', sample_weight:'',source_location:window.OZActReview.cleanLocation(item.source_location),
@@ -625,7 +645,7 @@
     button.disabled = true;
     try {
       const response = await post('/api/parse', {text});
-      await importData({...await response.json(), text,audit:state.audit,audit_expected:state.audit_expected}, state.source);
+      await importData({...await response.json(), text,audit:state.audit,audit_expected:state.audit_expected}, state.source, state.issueDate);
     } catch (error) { notice(error.message, true); }
     finally { button.disabled = false; }
   });
@@ -687,7 +707,7 @@
       <div ${item.skipped ? 'hidden' : ''}>
       <div class="form-grid"><label class="field"><span>Номер зразка</span><input type="number" min="1" max="2147483647" step="1" data-assignment-number value="${esc(item.assigned_number||item.sample_number||'')}" placeholder="${esc(previewNumber(index))}" ${item.assigned_number?'readonly':''}><small>${item.assigned_number?'Уже присвоєний номер зберігається.':'Порожнє поле — автоматична нумерація. Можна вказати номер окремо для цього зразка.'}</small></label></div><label class="confirmation notice warning" data-number-reuse-label ${item.number_conflict&&!item.assigned_number?'':'hidden'}><input type="checkbox" data-number-reuse ${item.allow_number_reuse?'checked':''}><span><span data-number-conflict>Номер ${esc(item.number_conflict)} раніше використаний.</span> Підтверджую повторне використання.</span></label>
       <div class="form-grid"><label class="field wide"><span>Назва зразка *</span><input data-assignment-field="product_name" list="assignment-product-options" value="${esc(item.product_name)}" placeholder="Повне найменування з акта" required>${sourceHint(item,'product_name')}</label><label class="field"><span>НД на відповідність *</span><input data-assignment-field="standard" list="assignment-standard-options" value="${esc(item.standard)}" placeholder="Наприклад, ДСТУ 4450:2005" required>${sourceHint(item,'standard')}</label><label class="field"><span>Спільна вага та кількість (за потреби)</span><input data-assignment-field="sample_weight" value="${esc(item.sample_weight)}" placeholder="Залиште порожнім для ваги з шаблонів"><small>Замінює вагу з шаблонів для відділень без ручних змін.</small>${sourceHint(item,'sample_weight')}</label></div>
-      <div class="assignment-match-toolbar"><div class="assignment-match-actions"><button type="button" class="text-button assignment-find">Підібрати за назвою та НД</button>${index ? '<button type="button" class="button secondary assignment-copy-previous">Як у попередньому зразку</button><button type="button" class="button secondary assignment-copy-templates">Лише шаблони з попереднього</button>' : ''}</div><small>Дата видачі: ${esc(displayDate(state.today))}</small></div>
+      <div class="assignment-match-toolbar"><div class="assignment-match-actions"><button type="button" class="text-button assignment-find">Підібрати за назвою та НД</button>${index ? '<button type="button" class="button secondary assignment-copy-previous">Як у попередньому зразку</button><button type="button" class="button secondary assignment-copy-templates">Лише шаблони з попереднього</button>' : ''}</div><small>Дата видачі: <span data-issue-date>${esc(displayDate(issueDate()))}</span></small></div>
       <div class="assignment-departments">${DEPTS.map(d => renderDepartment(item,d)).join('')}</div>
       </div>
     </article>`).join('');
@@ -874,8 +894,9 @@
       if (!template) return notice('Оберіть шаблон завдання.', true);
       const label = `${item.product_name || 'Зразок'} · ${deptName(department)}`;
       if (tools.dataset.assignmentPreview) {
+        if (!issueDate()) return issueDateInput.reportValidity();
         const number = Number(previewNumber(state.items.indexOf(item)));
-        window.OZAssignmentTools.preview(label, {department, issuer_id:state.issuerId,
+        window.OZAssignmentTools.preview(label, {department, issuer_id:state.issuerId, issue_date:state.issueDate,
           item:assignmentPayload(item, [department], Number.isInteger(number) ? number : null)}, tools);
       } else {
         window.OZTemplateEditor.open({url:`/api/assignments/templates/${encodeURIComponent(template.id)}/indicators`,
@@ -1035,6 +1056,7 @@
     const active = activeItems();
     if (!state.loaded) issues.push('завантаження налаштувань');
     if (!active.length) issues.push('принаймні один зразок для видачі');
+    if (!issueDate()) issues.push('коректна дата видачі завдань');
     if (active.some(item => !item.assigned_number&&!item.sample_number) && startingNumber() === null) issues.push('початковий номер зразка');
     if(state.numbersChecking)issues.push('перевірка номерів');
     if(state.numberError)issues.push(state.numberError);
@@ -1092,6 +1114,7 @@
     if (!state.items.length) add('Додайте принаймні один зразок.','#assignment-manual');
     else if (!active.length) add('Поверніть принаймні один зразок до завдань.','.assignment-toggle-skip');
     if (active.some(item => !item.assigned_number&&!item.sample_number) && startingNumber() === null) add('Укажіть початковий номер нового зразка.','#assignment-start-number');
+    if (active.length && !issueDate()) add('Укажіть дату видачі завдань.','#assignment-issue-date');
     if(state.numbersChecking)add('Триває перевірка номерів зразків.','#assignment-start-number');
     if(state.numberError)add(state.numberError,'#assignment-start-number');
     const seenNumbers=new Set();
@@ -1151,7 +1174,7 @@
     const items = activeItems();
     const base = startingNumber();
     const payload = state.result?.payload || {
-      job_id:state.jobId, confirmed:true, start_number:base, issuer_id:state.issuerId,
+      job_id:state.jobId, confirmed:true, start_number:base, issuer_id:state.issuerId, issue_date:state.issueDate,
       items:items.map(item => assignmentPayload(item))
     };
     state.busy = true;
@@ -1162,7 +1185,7 @@
       await window.OZWorkspace.flushSection('assignments');
       const response = await post('/api/assignments/generate',payload);
       const blob = await response.blob();
-      const issued = response.headers.get('X-Assignment-Date') || state.today;
+      const issued = response.headers.get('X-Assignment-Date') || issueDate();
       const next = Number(response.headers.get('X-Next-Sample-Number'));
       let issuedNumbers;
       try { issuedNumbers = JSON.parse(response.headers.get('X-Sample-Numbers') || 'null'); } catch {}
@@ -1170,7 +1193,7 @@
       items.forEach((item,index) => { item.assigned_number = String(issuedNumbers[index]); });
       if (!state.result) state.result = {payload,numbers:issuedNumbers.map(String),date:issued};
       if (Number.isInteger(next) && next > 0) state.nextNumber=next;
-      state.today=issued;
+      if (state.issueDate === null) state.today=issued;
       renderNumbering();
       renderItems();
       $('#assignment-success').hidden=false;
@@ -1302,10 +1325,11 @@
   });
   window.OZWorkspace?.register('assignments',{
     title:'Завдання на дослідження',isBusy:()=>state.busy,
-    reset:async()=>{state.audit=null;state.audit_expected=null;clearSampleHistory();state.items=[];state.text='';state.source='';state.sourceGroup='';state.warnings=[];state.initialNumber='';state.issuerId='';if(state.sourceUrl)URL.revokeObjectURL(state.sourceUrl);state.sourceUrl='';$('#assignment-editor').hidden=true;$('#assignment-upload-panel').hidden=false;invalidate();await load();await hydrateNumbers();renderSource();renderNumbering();renderIssuerSummary();renderItems();},
+    reset:async()=>{state.audit=null;state.audit_expected=null;clearSampleHistory();state.items=[];state.text='';state.source='';state.sourceGroup='';state.warnings=[];state.initialNumber='';state.issueDate=null;state.issuerId='';if(state.sourceUrl)URL.revokeObjectURL(state.sourceUrl);state.sourceUrl='';$('#assignment-editor').hidden=true;$('#assignment-upload-panel').hidden=false;invalidate();await load();await hydrateNumbers();renderSource();renderNumbering();renderIssuerSummary();renderItems();},
     attachFiles:async()=>{const file=await window.OZWorkspace.sourceFile('assignments',state.source,'source',state.sourceGroup)||await window.OZWorkspace.sourceFile('acts',state.source,'source',state.sourceGroup);if(file){if(state.sourceUrl)URL.revokeObjectURL(state.sourceUrl);state.sourceUrl=URL.createObjectURL(file);renderSource();const link=$('#assignment-source .source-original-link');link.removeAttribute('target');link.download=file.name;link.textContent='Завантажити оригінал акта';}else if(state.sourceHadFile&&!window.OZWorkspace.switching)notice('Для перегляду оригіналу акта оберіть файл повторно.');},
     hasData:() => state.items.length > 0 || !!state.text || !!state.source,
     snapshot:() => state.items.length || state.text || state.source ? ({source:state.source,sourceGroup:state.sourceGroup||'',text:state.text,sourceHadFile:!!state.sourceUrl,warnings:clone(state.warnings),
+      ...(state.issueDate === null ? {} : {issueDate:state.issueDate}),
       initialNumber:state.initialNumber,issuerId:state.issuerId,audit:clone(state.audit),audit_expected:state.audit_expected,
       items:state.items.map(item => ({id:item.id,source_location:item.source_location||null,product_name:item.product_name,standard:item.standard,sample_weight:item.sample_weight,sample_number:item.sample_number||'',skipped:item.skipped,allow_number_reuse:!!item.allow_number_reuse,
         sources:clone(item.sources || {}),departments:Object.fromEntries(DEPTS.map(department => {
@@ -1335,6 +1359,8 @@
       state.source=String(data.source || '').slice(0,1000);
       state.text=String(data.text || '').slice(0,250000);
       state.initialNumber=String(data.initialNumber || '').slice(0,30);
+      issueDateInput.value = data.issueDate ?? state.today;
+      state.issueDate = data.issueDate == null ? null : (issueDateInput.validity.valid ? issueDateInput.value : '');
       state.issuerId=state.issuers.some(issuer => issuer.id === data.issuerId) ? data.issuerId : '';
       if (data.issuerId && !state.issuerId) warnings.push('Особу з чернетки вже видалено з довідника. Оберіть її повторно або залиште особу з шаблону.');
       if (state.sourceUrl) URL.revokeObjectURL(state.sourceUrl);
