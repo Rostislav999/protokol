@@ -149,7 +149,20 @@ def workbook_records(data):
     return result
 
 
-def prepare(files, suppliers, exact_pages=False):
+def _document_pages(data, name):
+    if name.lower().endswith('.pdf'):
+        import fitz
+        with fitz.open(stream=data, filetype='pdf') as pdf:
+            return len(pdf)
+    parts, _ = _parts(data)
+    if 'docProps/app.xml' in parts:
+        nodes = xml(parts['docProps/app.xml']).xpath('//*[local-name()="Pages"]/text()')
+        if nodes and nodes[0].isdigit() and int(nodes[0]) > 0:
+            return int(nodes[0])
+    return None
+
+
+def prepare(files, suppliers, exact_pages=False, *, review_duplicates=False):
     from . import progress
     records, warnings, documents, books = [], [], [], []
     expanded = 0
@@ -175,16 +188,33 @@ def prepare(files, suppliers, exact_pages=False):
     table = workbook_records(books[0]) if books else {}
     seen = set()
     docx_indices = []
+    manual = 0
+    reconciled = []
     for file_index, (name, data) in enumerate(documents, 1):
         progress.file(file_index, len(documents), name)
         expanded += len(data)
         if expanded > 150*1024*1024:
             raise ValueError('Комплект перевищує 150 МБ після розпакування.')
-        record = _read_record(data, name)
+        try:
+            record = _read_record(data, name)
+            pages = _document_pages(data, name)
+        except (ValueError, BadZipFile, OSError, RuntimeError) as exc:
+            # Keep an editable slot so a failed scan cannot silently disappear
+            # from a letter. It must be filled in or explicitly removed.
+            manual += 1
+            warnings.append(f'{name}: {exc} Заповніть реквізити вручну або вилучіть файл.')
+            records.append(dict(source=name, number='', date='', supplier='', code='',
+                                pages=None, pages_source='manual'))
+            continue
         values = record.values
         number = protocol_key(values.get('D',''))
-        if number in seen:
-            raise ValueError('Повторюється номер протоколу: ' + number)
+        if record.number_note:
+            reconciled.append(number)
+        if number and number in seen:
+            if not review_duplicates:
+                raise ValueError('Повторюється номер протоколу: ' + number)
+            warnings.append(f'{name}: повторюється номер №{number}. Уточніть його або вилучіть дублікат.')
+            number = ''
         seen.add(number)
         cells = table.get(number, {})
         if books and not cells:
@@ -199,20 +229,14 @@ def prepare(files, suppliers, exact_pages=False):
             supplier = matches[0]['name']
         if supplier_code(supplier) == supplier.strip() or supplier == '[НЕ ЗАПОВНЕНО]':
             supplier = ''
-        pages = None
-        if name.lower().endswith('.pdf'):
-            import fitz
-            with fitz.open(stream=data, filetype='pdf') as pdf:
-                pages = len(pdf)
-        else:
-            parts, _ = _parts(data)
-            if 'docProps/app.xml' in parts:
-                nodes = xml(parts['docProps/app.xml']).xpath('//*[local-name()="Pages"]/text()')
-                if nodes and nodes[0].isdigit() and int(nodes[0]) > 0:
-                    pages = int(nodes[0])
+        if name.lower().endswith('.docx'):
             docx_indices.append(len(records))
         records.append(dict(source=name, number=number, date=cells.get('E') or values.get('E',''), supplier=supplier, code=code,
                             pages=pages, pages_source='PDF' if name.lower().endswith('.pdf') else 'metadata'))
+    if manual == len(documents):
+        raise ValueError('Не вдалося прочитати протоколи. ' + ' '.join(warnings[:4]))
+    if reconciled:
+        warnings.append('Під час імпорту номери уточнено за повтореннями на сканах. Звірте з оригіналами №' + ', №'.join(reconciled) + '.')
     if docx_indices and exact_pages and office_status()['available']:
         progress.phase('Рахуємо аркуші у локальному редакторі')
         try:
@@ -228,7 +252,7 @@ def prepare(files, suppliers, exact_pages=False):
     for index in docx_indices:
         if records[index]['pages_source'] == 'metadata':
             warnings.append(records[index]['source'] + ': перевірте кількість аркушів DOCX за оригіналом; метадані можуть бути застарілими.')
-    return dict(records=records, warnings=warnings, has_excel=bool(books))
+    return dict(records=records, warnings=warnings, has_excel=bool(books), manual_count=manual)
 
 
 def _paragraph_text(paragraph):

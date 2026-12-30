@@ -149,8 +149,9 @@ def _read_record(data: bytes, filename: str) -> Record:
         return read_docx(data, filename)
     if filename.lower().endswith(".pdf"):
         from .protocol_pdf import read_protocol_pdf
-        text, warnings = read_protocol_pdf(data)
-        result = extract_text(text, filename)
+        ocr_pages = []
+        text, warnings = read_protocol_pdf(data, ocr_pages=ocr_pages)
+        result = extract_text(text, filename, ocr_pages=ocr_pages)
         result.warnings = warnings + result.warnings
         return result
     raise ValueError("Підтримуються протоколи DOCX і PDF.")
@@ -159,7 +160,7 @@ def _read_record(data: bytes, filename: str) -> Record:
 def import_protocols(files: list[tuple[str, bytes]], suppliers: list[dict]) -> dict:
     """Read ZIP members in memory; archive paths are never extracted to disk."""
     records, warnings = [], []
-    protocol_count, expanded = 0, 0
+    protocol_count, expanded, manual = 0, 0, 0
     from . import progress
     def count_files(filename, data):
         if filename.lower().endswith('.zip'):
@@ -172,7 +173,7 @@ def import_protocols(files: list[tuple[str, bytes]], suppliers: list[dict]) -> d
     files_total = sum(count_files(filename, data) for filename, data in files)
 
     def append(filename, data, file_index, member=None):
-        nonlocal protocol_count, expanded
+        nonlocal protocol_count, expanded, manual
         protocol_count += 1
         progress.file(protocol_count, max(files_total, protocol_count), filename)
         expanded += len(data)
@@ -192,8 +193,15 @@ def import_protocols(files: list[tuple[str, bytes]], suppliers: list[dict]) -> d
             records.append({"id": uuid4().hex, "source": record.source, "values": record.values, "sources": sources,
                             "warnings": record.warnings, "missing": record.missing(),
                             "file_index": file_index, "archive_member": member})
-        except ValueError as exc:
+        except (ValueError, BadZipFile, OSError, RuntimeError) as exc:
             warnings.append(filename + ": " + str(exc))
+            manual += 1
+            # Preserve this position and the link to the original scan. An
+            # empty D cell prevents the incomplete row from being exported.
+            records.append({"id": uuid4().hex, "source": filename,
+                            "values": {column: "" for column, _ in FIELDS},
+                            "sources": {}, "warnings": [str(exc)], "missing": [label for _, label in FIELDS],
+                            "file_index": file_index, "archive_member": member})
 
     for file_index, (filename, data) in enumerate(files):
         if not filename.lower().endswith(".zip"):
@@ -221,8 +229,10 @@ def import_protocols(files: list[tuple[str, bytes]], suppliers: list[dict]) -> d
                         append(_source_name(member.filename), archive.read(member), file_index, member.filename)
         except (BadZipFile, RuntimeError, OSError, EOFError, ValueError) as exc:
             warnings.append(filename + ": " + str(exc))
-    if not records:
+    if len(records) == manual:
         raise ValueError("Не вдалося прочитати протоколи. " + " ".join(warnings[:4]))
+    if manual:
+        warnings.insert(0, f"Не прочитано файлів: {manual}. Заповніть порожні рядки вручну або видаліть їх.")
     return {"records": records, "warnings": warnings}
 
 

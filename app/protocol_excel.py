@@ -9,6 +9,7 @@ import posixpath
 import re
 import tempfile
 import zipfile
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from io import BytesIO
@@ -91,6 +92,7 @@ class Record:
     source: str
     values: dict[str, str] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    number_note: str = ""
 
     def missing(self) -> list[str]:
         return [label for col, label in FIELDS if not self.values.get(col, "").strip()]
@@ -99,7 +101,7 @@ class Record:
 
 BLOCK_STOP = re.compile(
     r"^(?:Замовник|Номер за Каталогом|Код каталогу|Ідентифікаційний номер|"
-    r"Зразки харчових|Виробник|Постачальник|Договір|Дата |Розмір партії|"
+    r"Зразки[ |]+харчових|Виробник|Постачальник|Договір|Дата |Розмір партії|"
     r"Вищезазначена|Акт відбору|Номер пломби|Вага зразка|Стан зразка|"
     r"Мета випробувань|Термін проведення|Умови проведення|Відбір зразків|"
     r"Висновок|Рекомендації|Примітки|Партія|Позначення партії|Номер партії|"
@@ -173,15 +175,118 @@ def kg(value: str) -> str:
 
 
 
-def extract_text(text: str, source: str = "") -> Record:
+TITLE_PATTERN = r"ПРОТОКОЛ\s+ВИПРОБУВАНЬ[^\d\n]*(" + NUMBER + ")"
+
+
+def _scan_date(text):
+    # A footer repeats the title above the effective date of the blank form.
+    # Use only a date line directly below a (possibly imperfect) heading.
+    dates, numbers = set(), set()
+    for match in re.finditer(r"ПРОТОКОЛ\s+ВИПРОБУВАН\w*([^\n]*)\n([^\n]+)", text, re.I):
+        if not re.match(r'^(?:від\s*)?[«"“]?\s*\d{1,2}(?!\d)', match[2], re.I):
+            continue
+        value = date_text(match[2])
+        if value:
+            dates.add(value)
+            number = re.search(NUMBER, match[1])
+            if number:
+                numbers.add(protocol_key(number[0]))
+    if len(dates) > 1 or len(numbers) > 1:
+        raise ValueError("На сканах є заголовки з різними реквізитами. Перевірте протоколи окремо.")
+    return next(iter(dates), "")
+
+
+def _scan_number(text, pages, record):
+    """Resolve OCR fragments only when a full printed number repeats independently."""
+    headings = {protocol_key(n) for n in re.findall(TITLE_PATTERN, text)}
+    titles = Counter(protocol_key(n) for n in re.findall(TITLE_PATTERN, text, re.I))
+    if len(headings) > 1:
+        raise ValueError("У файлі різні заголовки протоколів. Перевірте оригінал.")
+    if len(titles) < 2:
+        return next(iter(titles), "")
+    # Neither a filename nor a single misread heading is authoritative.
+    # Only use a complete number seen both in titles and across scanned pages.
+    counts = Counter()
+    page_counts = Counter()
+    for page in pages:
+        numbers = [protocol_key(n) for n in re.findall(NUMBER, page)]
+        counts.update(numbers)
+        page_counts.update(set(numbers))
+    candidates = [n for n in titles if titles[n] >= 2 and counts[n] >= 3 and page_counts[n] >= 2]
+    if len(candidates) == 1:
+        number = candidates[0]
+        others = set(titles) - {number}
+        # A partial footer may lose either end or pick up a digit from №.
+        def fragment(n):
+            if (number.startswith(n) or number.endswith(n)
+                    or (len(n) <= len(number) + 2 and n.endswith(number))):
+                return True
+            if n[1:].count("-") >= 2 and number.startswith(n[1:]):
+                return True
+            if len(n) != len(number) or sum(a != b for a, b in zip(n, number)) != 1:
+                return False
+            return (headings == {number} or
+                    (number.count("-") >= 4 and n.endswith("-" + "-".join(number.split("-")[-3:]))))
+
+        if all(titles[n] == 1 and counts[n] <= 1 and fragment(n) for n in others):
+            record.number_note = f"Номер №{number} визначено за повтореннями на сканах. Звірте з оригіналом."
+            record.warnings.append(record.number_note)
+            return number
+    raise ValueError("Різні номери на сканах. Перевірте, чи файл містить один протокол.")
+
+
+def _scan_labels(text):
+    """Repair OCR of field labels only, leaving the printed values intact."""
+    from difflib import get_close_matches
+
+    labels = ("Дата виготовлення", "Виробник", "Розмір партії, від якої відібрано зразок",
+              "Ідентифікаційний номер та назва зразка")
+    known = {label.casefold(): label for label in labels}
+    lines = []
+    for line in text.splitlines():
+        label, sep, value = line.partition(":")
+        if sep and len(label) <= 65:
+            key = label.strip(" _-—|").casefold()
+            matches = get_close_matches(key, known, n=1, cutoff=.86)
+            if matches:
+                label = known[matches[0]]
+        lines.append(label + sep + value)
+    return "\n".join(lines)
+
+
+def _scan_name(text, number, sample_name):
+    """Prefer a repeated table label for the same sample over a damaged line."""
+    # OCR sometimes joins both halves of a spread on one line. Split only
+    # at a repeated identifier and count each label once per physical line.
+    marker = re.compile(r"(?:№|N[:оoеe]?\d{0,2})?\s*" + re.escape(number) + r"[ \t]*[-–—][ \t]*")
+    names = Counter()
+    for line in text.splitlines():
+        if marker.match(line):
+            values = {s.strip(" ._|") for s in marker.split(line)[1:]}
+            names.update(s for s in values if s and not re.search(NUMBER, s))
+    repeated = [s for s in names if names[s] >= 2]
+    if len(repeated) == 1:
+        return repeated[0]
+    if sample_name:
+        return sample_name
+    purpose = re.search(r"Мета випробувань[^\n]*?а саме:\s*(.{3,220}?)\s+на відповідність\b",
+                        text, re.I | re.S)
+    if purpose:
+        return clean(purpose[1])
+    return next(iter(names)) if len(names) == 1 else ""
+
+
+def extract_text(text: str, source: str = "", *, ocr_pages=()) -> Record:
     text = "\n".join(clean(line) for line in text.splitlines() if clean(line))
     record = Record(source)
     v = record.values
     # OCR often reads the № symbol as е, Хе or similar. The digits remain unmodified.
-    title_pattern = r"ПРОТОКОЛ\s+ВИПРОБУВАНЬ[^\d\n]*(" + NUMBER + ")"
-    titles = re.findall(title_pattern, text)
-    if not titles:
-        titles = re.findall(title_pattern, text, re.I)
+    if ocr_pages:
+        number = _scan_number(text, ocr_pages, record)
+        titles = [number] if number else []
+        text = _scan_labels(text)
+    else:
+        titles = re.findall(TITLE_PATTERN, text) or re.findall(TITLE_PATTERN, text, re.I)
     ids = {protocol_key(t) for t in titles}
     if len(ids) > 1:
         raise ValueError("В файле несколько протоколов. Разделите их на отдельные файлы.")
@@ -195,9 +300,16 @@ def extract_text(text: str, source: str = "") -> Record:
             record.warnings.append("Номер протоколу не розпізнано. Відкрийте оригінал і введіть номер вручну.")
     else:
         raise ValueError("Не знайдено заголовок або структуру протоколу випробувань. Акт відбору не є протоколом.")
-    title = re.search(r"ПРОТОКОЛ\s+ВИПРОБУВАНЬ[^\n]*\n([^\n]+)", text, re.I)
-    v["E"] = date_text(title[1]) if title else ""
+    if ocr_pages:
+        v["E"] = _scan_date(text)
+    else:
+        title = re.search(r"ПРОТОКОЛ\s+ВИПРОБУВАНЬ[^\n]*\n([^\n]+)", text, re.I)
+        v["E"] = date_text(title[1]) if title else ""
     catalog = find_value(text, r"Номер за Каталогом продуктів харчування|Код каталогу(?: ХП)?")
+    if not catalog and ocr_pages:
+        codes = set(re.findall(r"Каталогом продуктів:?\s+харчування:\s*(\d{4,8})\b", text, re.I))
+        if len(codes) == 1:
+            catalog = codes.pop()
     code = re.search(r"\b\d{4,8}\b", catalog)
     v["F"] = code[0] if code else ""
     sample = find_value(text, r"Ідентифікаційний номер та назва зразка", multiline=True)
@@ -206,6 +318,11 @@ def extract_text(text: str, source: str = "") -> Record:
     if sample_match and protocol_key(sample_match[1]) != protocol_key(v["D"]):
         record.warnings.append(f'В извлечённом тексте номер образца «{sample_match[1]}» отличается от номера заголовка «{v["D"]}». Сверьте с оригиналом: в сканах возможна ошибка OCR символа №.')
     table_names = re.findall(r"(?m)^№\s*(" + NUMBER + ")" + NAME_SEPARATOR + r"([^\n]+)$", text)
+    if ocr_pages and v["D"]:
+        name = _scan_name(text, protocol_key(v["D"]), v["G"])
+        if name and name != v["G"]:
+            v["G"] = name
+            record.warnings.append("Назву взято з іншого розділу протоколу. Звірте її зі сканом.")
     names = {clean(name).rstrip(". ") for _, name in table_names}
     if not v["G"] and len(names) == 1:
         v["G"] = next(iter(names))
@@ -232,7 +349,7 @@ def extract_text(text: str, source: str = "") -> Record:
     net = find_value(text, r"Маса нетто одиниці(?:\s*\(кг\))?|Маса нетто")
     v["L"] = kg(net)
     if not v["L"]:
-        weight = find_value(text, r"Вага зразка")
+        weight = find_value(text, r"Вага зразка", multiline=bool(ocr_pages))
         each = re.search(r"\bпо\s+(.+)", weight, re.I)
         if each:
             v["L"] = kg(each[1])

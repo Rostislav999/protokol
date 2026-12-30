@@ -279,6 +279,23 @@ SCRIPT = r'''void (async () => {try {
     await wait(()=>hasPage(actPane,1)&&hasPage(protocolPane,1));
     assert(reviewDialog.querySelector('[data-review-value="I"]').value==='20.10.2026','Switching scans lost a manual Excel edit');
     reviewDialog.querySelector('[data-review-close]').click();
+    document.querySelector('.excel-insert').click();
+    assert(document.activeElement.matches('[data-excel-column="D"]'),'Inserting a protocol did not focus its number');
+    const manualField='#excel-records article:nth-child(2) [data-excel-column="D"]';
+    input(manualField,'№AUDIT-1');
+    assert(providers.excel.issues().some(issue=>issue.message.includes('повторний номер')),'Manual duplicate was accepted');
+    input(manualField,'№AUDIT-3');
+    document.querySelector('#excel-add-manual').click();
+    const manualDraft=providers.excel.snapshot();
+    assert(manualDraft.records.length===4 && manualDraft.records[1].sources.D.kind==='manual','Manual row has no provenance');
+    assert(manualDraft.records[2].original.member===protocolMembers[1] && manualDraft.records[0].values.I==='20.10.2026','Inserting a protocol lost scan links or edits');
+    await providers.excel.restore(manualDraft);
+    assert(document.querySelector(manualField).value==='№AUDIT-3','Restoring manual Excel input failed');
+    document.querySelector('#excel-records article:last-child .excel-remove').click();
+    assert(providers.excel.snapshot().records.length===3,'Manual row deletion failed');
+    await providers.excel.reset();
+    document.querySelector('#excel-add-manual').click();
+    assert(providers.excel.snapshot().records.length===1,'Cannot start a manual Excel table');
     await providers.excel.reset();
     document.dispatchEvent(new CustomEvent('protokol:navigate',{detail:{name:'acts'}}));
     document.querySelector('#prepare-assignments').click();
@@ -387,6 +404,12 @@ SCRIPT = r'''void (async () => {try {
     input('[data-records] [data-key="supplier"]','ТОВ «Приклад», код ЄДРПОУ: 00123456');
     input('[data-records] [data-key="pages"]','3');
     await wait(()=>!document.querySelector('[data-preview]').disabled);
+    document.querySelector('[data-add-protocol]').click();
+    assert(document.querySelectorAll('[data-records] article').length===2,'Manual cover record was not appended');
+    document.querySelector('[data-preview]').click();
+    assert(document.activeElement.matches('[data-index="1"][data-key="number"]'),'Missing cover number did not get focus');
+    document.querySelector('[data-remove-protocol="1"]').click();
+    assert(document.querySelector('[data-records] [data-key="pages"]').value==='3','Discarding a manual row lost an existing edit');
     document.querySelector('[data-preview]').click();
     await wait(()=>document.querySelectorAll('[data-letter]').length===2);
     // Narrower/scaled windows deliberately start in text mode.

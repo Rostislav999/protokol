@@ -44,7 +44,7 @@ from .workspace import DraftStore, WorkspaceError, workspace_router
 from .storage_lock import DataAccessMiddleware, data_guard
 from .assignment_library import AssignmentLibrary
 
-VERSION = "1.8.8"
+VERSION = "1.8.9"
 LOG = logging.getLogger(__name__)
 MAX_UPLOAD = 25 * 1024 * 1024
 local_tessdata = ROOT / ".local/tessdata"
@@ -315,7 +315,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
             suppliers = settings.all()['suppliers']
         if operation == 'cover_letters':
             from .cover_letters import prepare
-            return prepare(files, suppliers, options['exact_pages'])
+            return prepare(files, suppliers, options['exact_pages'], review_duplicates=True)
         from .excel_api import import_protocols
         return import_protocols(files, suppliers)
 

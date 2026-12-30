@@ -11,6 +11,7 @@
     <details class="panel cover-batch" data-batch-details open><summary><strong>Комплект протоколів</strong><span data-batch-summary>Додайте файли для підготовки листів</span></summary><div class="details-body">
       <p class="section-description">Додайте DOCX, PDF або ZIP із протоколами та, за потреби, таблицю XLSX. Буде підготовлено загальну супровідну й окремі листи фірмам.</p>
       <div class="cover-import-row"><label class="field"><span>Протоколи та Excel *</span><input type="file" multiple accept=".docx,.pdf,.zip,.xlsx" data-files></label><button type="button" class="button secondary" data-import>Прочитати комплект</button></div>
+      <button type="button" class="text-button" data-add-protocol>Додати протокол вручну</button>
       <label class="confirmation office-count"><input type="checkbox" data-exact-pages checked><span>Порахувати аркуші в локальному редакторі <small data-office-count-hint></small></span></label>
       <div data-review hidden><div data-warnings class="notice warning"></div><details class="cover-records" open><summary>Реквізити протоколів</summary><div data-records></div></details>
         <details class="cover-common"><summary>Спільні підписи та додатки</summary><div class="details-body"><div class="form-grid"><label class="field"><span>Профіль для загального листа</span><select data-apply-profile="general"><option value="">Вручну</option></select></label><label class="field"><span>Профіль для фірм</span><select data-apply-profile="company"><option value="">Вручну</option></select></label></div><div data-signers class="form-grid"></div><label class="field"><span>Виконавець і телефон</span><input data-contact></label><label class="field"><span>Інші додатки до загального листа</span><textarea data-extra rows="3" placeholder="Кожен документ з нового рядка: назва, кількість аркушів і примірників."></textarea></label><label class="confirmation"><input type="checkbox" data-excel><span>Додати до переліку зведену таблицю Excel</span></label></div></details>
@@ -107,15 +108,46 @@
       $('[data-excel]').checked=data.has_excel;
       renderRecords();
       $('[data-review]').hidden=false;
-      $('[data-status]').textContent=`Прочитано протоколів: ${records.length}. Перевірте реквізити нижче.`;
+      const manual = records.filter(r=>!r.number).length;
+      $('[data-status]').textContent=manual
+        ? `З номером: ${records.length-manual} з ${records.length}. Введіть вручну: ${manual}.`
+        : `Прочитано протоколів: ${records.length}. Перевірте реквізити нижче.`;
       $('[data-batch-summary]').textContent=`Протоколів: ${records.length}`;
       changed();
     } catch(e) { error(e); $('[data-status]').textContent=''; }
     finally { lock(false); }
   });
   function renderRecords() {
-    $('[data-records]').innerHTML=records.map((r,i)=>`<article class="panel"><h3>${i+1}. ${esc(r.source)}</h3><div class="form-grid">${[['number','Номер протоколу'],['date','Дата протоколу'],['supplier','Назва фірми'],['code','Код постачальника'],['pages','Кількість аркушів']].map(([key,label])=>`<label class="field"><span>${label}${key!=='code'?' *':''}</span><input data-index="${i}" data-key="${key}" value="${esc(r[key])}" ${key!=='code'?'required':''} ${key==='pages'?'type="number" min="1" max="10000" step="1"':'type="text"'}></label>`).join('')}</div></article>`).join('');
+    $('[data-records]').innerHTML=records.map((r,i)=>`<article class="panel"><div class="panel-heading"><h3>${i+1}. ${esc(r.source)}</h3><button type="button" class="text-button" data-remove-protocol="${i}" aria-label="Вилучити протокол ${i+1}">Вилучити</button></div><div class="form-grid">${[['number','Номер протоколу'],['date','Дата протоколу'],['supplier','Назва фірми'],['code','Код постачальника'],['pages','Кількість аркушів']].map(([key,label])=>`<label class="field"><span>${label}${key!=='code'?' *':''}</span><input data-index="${i}" data-key="${key}" value="${esc(r[key])}" ${key!=='code'?'required':''} ${key==='pages'?'type="number" min="1" max="10000" step="1"':'type="text"'}></label>`).join('')}</div></article>`).join('');
   }
+  function editList(index, remove) {
+    if (busy) return;
+    if (!remove && records.length >= 100) return error(new Error('У комплекті може бути до 100 протоколів.'));
+    if (remove || letters.length) {
+      const message = remove ? 'Вилучити протокол зі списку?' : 'Додати протокол?';
+      if (!window.confirm(message + (letters.length ? ' Листи доведеться сформувати заново.' : ''))) return;
+    }
+    records=payload(false).records;
+    if (remove) records.splice(index,1);
+    else records.push({source:'Введено вручну',number:'',date:'',supplier:'',code:'',pages:'',pages_source:'manual'});
+    invalidate();
+    clearLetters();
+    renderRecords();
+    $('[data-review]').hidden=!records.length;
+    $('[data-error]').hidden=true;
+    $('[data-status]').textContent='';
+    $('[data-batch-summary]').textContent=`Протоколів: ${records.length}`;
+    if (!remove) {
+      $('.cover-records').open=true;
+      $(`[data-index="${index}"][data-key="number"]`).focus();
+    }
+    changed();
+  }
+  $('[data-add-protocol]').addEventListener('click',()=>editList(records.length,false));
+  $('[data-records]').addEventListener('click',event=>{
+    const button=event.target.closest('[data-remove-protocol]');
+    if (button) editList(Number(button.dataset.removeProtocol),true);
+  });
   function payload(numericPages = true) {
     const values=records.map(record=>({...record}));
     panel.querySelectorAll('[data-key]').forEach(n=>values[Number(n.dataset.index)][n.dataset.key]=n.dataset.key==='pages' && numericPages?Number(n.value):n.value);
@@ -244,6 +276,13 @@
     if (busy) return;
     if (letters.length && !window.confirm('Сформувати листи заново з реквізитів? Ручні зміни тексту буде замінено.')) return;
     $('[data-error]').hidden=true;
+    const missing = [...panel.querySelectorAll('[data-key][required]')].find(field=>!field.value.trim() || !field.validity.valid);
+    if (missing) {
+      $('.cover-records').open=true;
+      missing.closest('.field').classList.add('invalid');
+      missing.focus();
+      return error(new Error(`Перевірте реквізити протоколу ${Number(missing.dataset.index)+1}.`));
+    }
     const values=payload(); values.confirmed=false;
     invalidate(); lock(true);
     $('[data-status]').textContent='Готуємо листи для редагування…';

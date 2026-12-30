@@ -23,14 +23,14 @@
       <div class="source-actions"><button id="excel-act-upload" type="button" class="button secondary">${icon('upload')}Завантажити скан акта</button>
       <button id="excel-act-review" type="button" class="text-button" hidden>Переглянути дані акта</button></div>
       <input id="excel-act-file" type="file" accept=".pdf,.jpg,.jpeg,.png,.tif,.tiff,.docx,.txt" hidden></section>
-    <section class="panel common-panel"><div class="panel-heading"><div><h2>Протоколи випробувань</h2><p>Виберіть один або кілька DOCX, PDF чи ZIP із протоколами.</p></div><button id="excel-review-open" type="button" class="button secondary" aria-haspopup="dialog">Звірка сканів</button></div><div class="source-actions"><button id="excel-upload" type="button" class="button primary">${icon('upload')}Додати протоколи</button><small>До 1000 протоколів, по 25 МБ. Загалом до 1 ГБ.</small></div><input id="excel-files" type="file" accept=".docx,.pdf,.zip" multiple hidden></section>
+    <section class="panel common-panel"><div class="panel-heading"><div><h2>Протоколи випробувань</h2><p>Виберіть один або кілька DOCX, PDF чи ZIP із протоколами.</p></div><button id="excel-review-open" type="button" class="button secondary" aria-haspopup="dialog">Звірка сканів</button></div><div class="source-actions"><button id="excel-upload" type="button" class="button primary">${icon('upload')}Додати протоколи</button><button type="button" class="button secondary" id="excel-add-manual">Додати протокол вручну</button><small>До 1000 протоколів, по 25 МБ. Загалом до 1 ГБ.</small></div><input id="excel-files" type="file" accept=".docx,.pdf,.zip" multiple hidden></section>
     <section id="excel-processing" class="panel processing" hidden aria-live="polite"><div class="spinner"></div><h2>Читаємо протоколи</h2><p>Розпізнаємо дані для таблиці. Скан PDF може потребувати кількох хвилин.</p></section>
     <div id="excel-warnings" class="notice warning" hidden></div>
     <fieldset id="excel-editor" style="border:0;padding:0;min-width:0;margin:0">
       <section class="panel common-panel"><div class="panel-heading"><div><h2>Зведена таблиця</h2><p>Excel створюється за формою УБХП: з готовою шапкою, оформленням рядків і форматами клітинок. Достатньо перевірити дані та натиснути «Створити Excel».</p></div></div><div id="excel-legacy-template" class="notice warning" hidden><p></p></div></section>
       <div class="section-heading"><div><h2>Протоколи <span id="excel-record-count" class="count-pill">0</span></h2><p>Перевірте назви, дати, масу в кг та коди організацій перед збереженням.</p></div></div>
       <div id="excel-records"></div>
-      <div id="excel-empty" class="panel empty-state"><h3>Дані ще не додані</h3><p>Перенесіть дані кнопкою «Підготувати Excel за цим актом» або завантажте готові протоколи.</p></div>
+      <div id="excel-empty" class="panel empty-state"><h3>Дані ще не додані</h3><p>Перенесіть дані кнопкою «Підготувати Excel за цим актом», завантажте готові протоколи або додайте протокол вручну.</p></div>
       <div class="notice soft">${icon('info')}<div>Партія (позначення) заповнюється датою виготовлення. Маса нетто одиниці — вага однієї упаковки, а не загальна вага зразка. Постачальник і виробник містять лише цифри коду ЄДРПОУ; початкові нулі зберігаються.</div></div>
       <section class="panel generation-panel"><div><label class="confirmation"><input id="excel-confirmed" type="checkbox"><span>Я перевірив(-ла) витягнуті дані та попередження.</span></label><p id="excel-generation-help" class="generation-help"></p></div><button id="excel-generate" type="button" class="button primary" disabled>${icon('download')}Створити Excel</button></section>
     </fieldset>
@@ -130,6 +130,7 @@
     const missing = issues();
     const busy = state.busy || state.actBusy;
     $('#excel-upload').disabled = busy || !state.loaded;
+    $('#excel-add-manual').disabled = busy || !state.loaded || state.records.length >= limits.records;
     $('#excel-review-open').disabled = busy || !state.records.some(record => record.original);
     $('#excel-act-upload').disabled = busy;
     $('#excel-act-review').disabled = busy;
@@ -151,7 +152,7 @@
     $('#excel-warnings').innerHTML = `<strong>Повідомлення імпорту</strong><ul>${state.warnings.map(value => `<li>${esc(value)}</li>`).join('')}</ul>`;
     $('#excel-records').innerHTML = state.records.map((record,index) => {
       const missing = state.fields.filter(field => !String(record.values[field.column] || '').trim()).map(field => field.label);
-      return `<article class="panel item-card" data-excel-record="${esc(record.id)}"><div class="item-heading"><div class="item-label"><span class="item-number">${index+1}</span><div><h3 class="item-title">${esc(record.values.G || 'Протокол без назви')}</h3><p class="item-subtitle" style="overflow-wrap:anywhere">${esc(record.source || 'Протокол')} · ${esc(record.values.D || 'номер не визначено')}</p></div></div><div class="source-actions">${record.original ? '<button type="button" class="button secondary excel-compare" aria-haspopup="dialog">Звірити з актом</button>' : ''}<button type="button" class="icon-button danger excel-remove" aria-label="Видалити протокол ${index+1}">${icon('trash')}</button></div></div>${record.warnings?.length ? `<details class="notice warning"><summary>Попередження джерела: ${record.warnings.length}</summary><ul>${record.warnings.map(value => `<li>${esc(value)}</li>`).join('')}</ul></details>` : ''}<div class="item-grid">${state.fields.map(field => `<label class="field ${['G','M'].includes(field.column) ? 'full' : ''}"><span>${esc(field.column)} · ${esc(field.label)}${field.column === 'D' ? ' *' : ''}</span><input data-excel-column="${esc(field.column)}" value="${esc(record.values[field.column] || '')}" ${field.type === 'number' ? 'inputmode="decimal"' : ''} placeholder="${field.type === 'date' ? 'ДД.ММ.РРРР' : ['M','N'].includes(field.column) ? 'Код ЄДРПОУ' : ''}" ${field.column === 'D' ? 'required' : ''}><small class="field-source" data-excel-origin="${esc(field.column)}">Джерело: ${esc(originText(record.sources?.[field.column]))}</small></label>`).join('')}</div><p class="item-footnote" data-excel-missing>${missing.length ? `Не заповнено: ${esc(missing.join('; '))}.` : 'Усі поля заповнені.'}</p></article>`;
+      return `<article class="panel item-card" data-excel-record="${esc(record.id)}"><div class="item-heading"><div class="item-label"><span class="item-number">${index+1}</span><div><h3 class="item-title">${esc(record.values.G || 'Протокол без назви')}</h3><p class="item-subtitle" style="overflow-wrap:anywhere">${esc(record.source || 'Протокол')} · ${esc(record.values.D || 'номер не визначено')}</p></div></div><div class="source-actions">${record.original ? '<button type="button" class="button secondary excel-compare" aria-haspopup="dialog">Звірити з актом</button>' : ''}<button type="button" class="text-button excel-insert" aria-label="Вставити протокол після позиції ${index+1}" ${state.records.length >= limits.records ? 'disabled' : ''}>Вставити після</button><button type="button" class="icon-button danger excel-remove" aria-label="Видалити протокол ${index+1}">${icon('trash')}</button></div></div>${record.warnings?.length ? `<details class="notice warning"><summary>Попередження джерела: ${record.warnings.length}</summary><ul>${record.warnings.map(value => `<li>${esc(value)}</li>`).join('')}</ul></details>` : ''}<div class="item-grid">${state.fields.map(field => `<label class="field ${['G','M'].includes(field.column) ? 'full' : ''}"><span>${esc(field.column)} · ${esc(field.label)}${field.column === 'D' ? ' *' : ''}</span><input data-excel-column="${esc(field.column)}" value="${esc(record.values[field.column] || '')}" ${field.type === 'number' ? 'inputmode="decimal"' : ''} placeholder="${field.type === 'date' ? 'ДД.ММ.РРРР' : ['M','N'].includes(field.column) ? 'Код ЄДРПОУ' : ''}" ${field.column === 'D' ? 'required' : ''}><small class="field-source" data-excel-origin="${esc(field.column)}">Джерело: ${esc(originText(record.sources?.[field.column]))}</small></label>`).join('')}</div><p class="item-footnote" data-excel-missing>${missing.length ? `Не заповнено: ${esc(missing.join('; '))}.` : 'Усі поля заповнені.'}</p></article>`;
     }).join('');
     updateReadiness();
   }
@@ -306,6 +307,21 @@
   document.addEventListener('protokol:view',event => {
     if (event.detail.name === 'excel') showComparisonAct();
   });
+  function addManual(index) {
+    if (!state.loaded || state.busy || state.actBusy || state.records.length >= limits.records) return;
+    const record = {
+      id:uid(), source:'Введено вручну', warnings:[],
+      values:Object.fromEntries(state.fields.map(({column}) => [column,''])),
+      sources:Object.fromEntries(state.fields.map(({column}) => [column,origin('manual','Введено вручну')]))
+    };
+    state.records.splice(index,0,record);
+    invalidate();
+    render();
+    const card = $(recordSelector(record));
+    card.scrollIntoView({block:'start'});
+    $('[data-excel-column="D"]',card).focus({preventScroll:true});
+  }
+  $('#excel-add-manual').addEventListener('click',() => addManual(state.records.length));
   $('#excel-upload').addEventListener('click',() => $('#excel-files').click());
   $('#excel-files').addEventListener('change',async event => { const files=[...event.target.files]; event.target.value=''; await importFiles(files); });
   $('#excel-clear').addEventListener('click',() => {
@@ -321,6 +337,7 @@
       if (field && field.value !== value) field.value = value;
       const originNode = $(`[data-excel-origin="${column}"]`,card);
       if (originNode) originNode.textContent = 'Джерело: введено вручну';
+      if (column === 'D') $('.item-subtitle',card).textContent = `${record.source} · ${value || 'номер не визначено'}`;
       if (column === 'G') $('.item-title',card).textContent = value || 'Протокол без назви';
       const missing = state.fields.filter(field => !String(record.values[field.column] || '').trim()).map(field => field.label);
       $('[data-excel-missing]',card).textContent = missing.length ? `Не заповнено: ${missing.join('; ')}.` : 'Усі поля заповнені.';
@@ -358,9 +375,14 @@
     if (record?.original) openComparison(record);
   });
   $('#excel-records').addEventListener('click',event => {
-    const remove=event.target.closest('.excel-remove');
-    if (!remove || state.busy) return;
-    const card=remove.closest('[data-excel-record]');
+    const button=event.target.closest('.excel-remove, .excel-insert');
+    if (!button || state.busy || state.actBusy) return;
+    const card=button.closest('[data-excel-record]');
+    if (button.matches('.excel-insert')) {
+      const index = state.records.findIndex(record => record.id === card.dataset.excelRecord);
+      if (index >= 0) addManual(index+1);
+      return;
+    }
     state.records=state.records.filter(value => value.id !== card.dataset.excelRecord);
     invalidate(); render();
   });

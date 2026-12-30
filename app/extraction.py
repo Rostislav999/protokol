@@ -93,6 +93,42 @@ def _orient_image(image, language: str):
     return image, 0
 
 
+def _align_table_edges(points, horizontal):
+    """Repair a clipped outer column using long horizontal rules on the same grid."""
+    import cv2
+    import numpy as np
+
+    left, right = points[[0, 3], 0].mean(), points[[1, 2], 0].mean()
+    width = right - left
+    height = points[2:, 1].mean() - points[:2, 1].mean()
+    if width <= 0 or height <= 0:
+        return points
+    # A short or broken vertical line can tilt the whole warp enough to
+    # erase row separators. Require matching ends on both horizontal edges
+    # so a fold, stamp or unrelated underline cannot extend the table.
+    edges = []
+    contours, _ = cv2.findContours(horizontal, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        if (abs(x - left) > width * .06 or abs(x + w - 1 - right) > width * .06
+                or h > w * .08 or w < width * .9):
+            continue
+        vx, vy, cx, cy = cv2.fitLine(contour, cv2.DIST_L2, 0, .01, .01).ravel()
+        if abs(vx) < .99:
+            continue
+        edges.append(np.array([(u, cy + (u - cx) * vy / vx) for u in (x, x+w-1)], np.float32))
+    if len(edges) < 2:
+        return points
+    edges.sort(key=lambda pair: pair[:, 1].mean())
+    top, bottom = edges[0], edges[-1]
+    aligned = np.vstack((top, bottom[::-1]))
+    if (np.max(np.abs(aligned[:, 1] - points[:, 1])) > max(6, height * .08)
+            or np.max(np.abs(top[:, 0] - bottom[:, 0])) > width * .06
+            or np.max(np.abs(aligned - points)) < 5):
+        return points
+    return aligned
+
+
 def _ocr_table(image, language: str, previous_header=None):
     """Read ruled tables cell by cell, preserving columns across PDF pages.
 
@@ -144,6 +180,8 @@ def _ocr_table(image, language: str, previous_header=None):
     top = points[:2][np.argsort(points[:2, 0])]
     bottom = points[2:][np.argsort(points[2:, 0])]
     points = np.array([top[0], top[1], bottom[1], bottom[0]], np.float32)
+    if len(rules) >= 6:
+        points = _align_table_edges(points, horizontal)
     table_width = round(max(np.linalg.norm(points[1] - points[0]), np.linalg.norm(points[2] - points[3])))
     table_height = round(max(np.linalg.norm(points[3] - points[0]), np.linalg.norm(points[2] - points[1])))
     original_table_width, original_table_height = round(table_width * ratio), round(table_height * ratio)
@@ -183,11 +221,11 @@ def _ocr_table(image, language: str, previous_header=None):
         return None
     pad = max(3, width // 500)
     cache = {}
-    def cell(row, column, rotation=0):
-        key = row, column, rotation
+    def cell(row, column, rotation=0, inset=pad):
+        key = row, column, rotation, inset
         if key not in cache:
-            left, right = xs[column] + pad, xs[column + 1] - pad
-            upper, lower = ys[row] + pad, ys[row + 1] - pad
+            left, right = xs[column] + inset, xs[column + 1] - inset
+            upper, lower = ys[row] + inset, ys[row + 1] - inset
             if right <= left or lower <= upper:
                 cache[key] = ""
             else:
@@ -199,7 +237,14 @@ def _ocr_table(image, language: str, previous_header=None):
                 crop = ImageOps.expand(crop, border=12, fill="white")
                 cache[key] = _normalize(_ocr_image(crop, language, psm=6))
         return cache[key]
-    first_row = [cell(0, i) for i in range(len(xs) - 1)]
+    def field_inset(field):
+        # Catalogue codes can sit directly above the bottom border of a
+        # wrapped product name. Preserve the last line of digits.
+        return max(2, pad - 1) if field == "product_name" else pad
+
+    prior_fields = previous_header.get("fields") if isinstance(previous_header, dict) else previous_header
+    first_row = [cell(0, i, inset=field_inset(prior_fields[i]) if prior_fields and i < len(prior_fields) else pad)
+                 for i in range(len(xs) - 1)]
     fields = [_header_field(value) for value in first_row]
     rotations = {}
     has_header = "product_name" in fields and sum(value is not None for value in fields) >= 3
@@ -216,7 +261,6 @@ def _ocr_table(image, language: str, previous_header=None):
                     rotations[last] = rotation
                     break
     if not has_header:
-        prior_fields = previous_header.get("fields") if isinstance(previous_header, dict) else previous_header
         if prior_fields is None or len(prior_fields) != len(fields):
             return None
         fields = prior_fields
@@ -231,7 +275,7 @@ def _ocr_table(image, language: str, previous_header=None):
         item = _empty_item()
         for column, field in enumerate(fields):
             if field:
-                item[field] = cell(row, column, rotations.get(column, 0))
+                item[field] = cell(row, column, rotations.get(column, 0), field_inset(field))
                 if (field == 'seal_number' and not re.search(r'\d{4,}', item[field])
                         and ys[row + 1] - ys[row] > (xs[column + 1] - xs[column]) * 1.15):
                     candidates = [cell(row, column, angle) for angle in (90, 270)]
@@ -250,7 +294,9 @@ def _ocr_table(image, language: str, previous_header=None):
         if not item['product_name']:
             continue
         item["manufacturer"] = re.sub(r"^виробник\s*:\s*", "", item["manufacturer"], flags=re.I)
-        item["batch_size"] = re.sub(r"(?<=\d)\s*(?:кі|кг|kg)\.?$", " кг", item["batch_size"], flags=re.I)
+        item["batch_size"] = re.sub(r"(?<=\d)\s*(?:кі|[кk][гgr])\.?$", " кг", item["batch_size"], flags=re.I)
+        if re.fullmatch(r"\d[\d .,]*", item["batch_size"]):
+            warnings.append("Для частини партій не видно одиниці маси. Перевірте їх перед експортом до Excel.")
         catalog = re.search(r"\(\s*(\d{5})\s*\)", item["product_name"])
         catalog_in_name = (any(field == 'product_name' and 'каталог' in label.lower()
                                for field, label in zip(fields, first_row)) if has_header
@@ -475,6 +521,10 @@ def _table_columns(line: str) -> list[str] | None:
 def _header_field(value: str) -> str | None:
     v = _normalize(value).lower().strip(".:")
     v = re.sub(r'(?<=[а-яіїєґ])[-\u00ad]\s*(?=[а-яіїєґ])', '', v)
+    # The batch column often also says "відібрано зразок". A damaged
+    # word "партії" must not cause it to overwrite the sample weight.
+    if re.search(r"від якої відібрано зраз", v):
+        return "batch_size"
     if re.search(r"(?:вага|маса).*?(?:відібран|зраз|проб)", v) and not re.search(r"парті|партии", v):
         return "sample_weight"
     if re.search(r"(?:кількість|од[иі][нч][иі]ць).*?(?:одиниць|відібран|зраз|проб)", v) and not re.search(r"парті|партии", v):

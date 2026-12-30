@@ -85,7 +85,7 @@ def _ocr_orientation(image, language: str) -> tuple[str, int]:
     return best
 
 
-def read_protocol_pdf(data: bytes) -> tuple[str, list[str]]:
+def read_protocol_pdf(data: bytes, *, ocr_pages: list[str] | None = None) -> tuple[str, list[str]]:
     """Return native/OCR text plus review messages; never invoke Word or a network."""
     import fitz
     from PIL import Image
@@ -131,6 +131,8 @@ def read_protocol_pdf(data: bytes) -> tuple[str, list[str]]:
                 image.close()
             if len(text.strip()) < 30:
                 raise ValueError(f"OCR не прочитав сторінку {index}. Перевірте якість скана.")
+            if ocr_pages is not None:
+                ocr_pages.append(text)
             texts.append(text)
             suffix = f" Зображення повернуто на {rotation}°." if rotation else ""
             warnings.append(f"Сторінку {index} розпізнано OCR. Звірте цифри, дати та коди ЄДРПОУ зі сканом." + suffix)
