@@ -208,7 +208,7 @@ def prepare(files, suppliers, exact_pages=False, *, review_duplicates=False):
             continue
         values = record.values
         number = protocol_key(values.get('D',''))
-        if record.number_note:
+        if name.lower().endswith('.pdf') and record.number_note:
             reconciled.append(number)
         if number and number in seen:
             if not review_duplicates:
