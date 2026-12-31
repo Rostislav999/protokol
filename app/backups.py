@@ -73,7 +73,8 @@ def _relative(name: str) -> str:
     for part in parts:
         if part.endswith((".", " ")) or any(char in part for char in ':<>"|?*') or any(ord(char) < 32 for char in part):
             raise BackupError("Некоректне ім’я файла в резервній копії.")
-        if part.split(".", 1)[0].upper() in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}:
+        if part.split(".", 1)[0].rstrip().upper() in {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+                                                          *(prefix + digit for prefix in ("COM", "LPT") for digit in "123456789¹²³")}:
             raise BackupError("Зарезервоване ім’я файла в резервній копії.")
     return path.as_posix()
 
@@ -221,7 +222,7 @@ class BackupStore:
             base = Path(current)
             directories[:] = [name for name in directories if name.casefold() not in EXCLUDED_DIRECTORIES]
             for name in directories:
-                if (base / name).is_symlink():
+                if (base / name).is_symlink() or (base / name).is_junction():
                     raise BackupError("Резервна копія не підтримує символічні посилання в даних.")
             for name in names:
                 source = base / name

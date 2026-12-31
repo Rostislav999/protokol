@@ -353,10 +353,13 @@ def extract_text(data: bytes, filename: str) -> dict:
     if extension == ".docx":
         try:
             with ZipFile(io.BytesIO(data)) as archive:
+                if len(archive.infolist()) > 3000 or archive.namelist().count("word/document.xml") != 1:
+                    raise ValueError("Перевірте склад DOCX.")
                 info = archive.getinfo("word/document.xml")
                 if info.file_size > 10 * 1024 * 1024:
                     raise ValueError("XML документа завеликий.")
-                root = ET.fromstring(archive.read(info))
+                from .protocol_excel import xml
+                root = xml(archive.read(info))
         except (BadZipFile, KeyError, ET.ParseError) as exc:
             raise ValueError("Некоректний файл DOCX.") from exc
         ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
@@ -377,7 +380,7 @@ def extract_text(data: bytes, filename: str) -> dict:
             raise ValueError("У DOCX немає тексту. Збережіть скан як PDF або зображення для OCR.")
         return {"text": text, "pages": 1, "method": "docx", "warnings": warnings}
     if extension == ".pdf":
-        import fitz
+        import pymupdf as fitz
         from PIL import Image
         try:
             document = fitz.open(stream=data, filetype="pdf")

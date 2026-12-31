@@ -11,12 +11,12 @@ under `%LOCALAPPDATA%\Protokol\data`.
   files in `_internal`, so they can be replaced with compatible versions. The
   corresponding Qt source is available at https://download.qt.io/official_releases/
   and https://code.qt.io/. See the bundled license texts for their conditions.
-* Tesseract 5.4.0.20240606: Windows binary distribution from
-  https://github.com/UB-Mannheim/tesseract/releases/tag/v5.4.0.20240606 .
-  Tesseract source: https://github.com/tesseract-ocr/tesseract/tree/5.4.0 .
+* Tesseract 5.5.6.20261219: Windows binary distribution from
+  https://github.com/tesseract-ocr/tesseract/releases/tag/5.5.6 .
+  Tesseract source: https://github.com/tesseract-ocr/tesseract/tree/5.5.6 .
   The Windows distribution also includes Leptonica and supporting libraries;
   notices supplied with that distribution are preserved in `_internal/tesseract`.
-  Windows build sources: https://github.com/UB-Mannheim/tesseract .
+  Windows build sources: https://github.com/tesseract-ocr/tesseract .
 * OCR models: https://github.com/tesseract-ocr/tessdata_fast at commit
   `87416418657359cb625c412a48b6e1d6d41c29bd` (Apache-2.0). The model license is
   included in `assets/tessdata/LICENSE`.

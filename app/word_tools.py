@@ -11,6 +11,8 @@ import subprocess
 import tempfile
 from zipfile import BadZipFile, ZipFile, ZIP_DEFLATED
 
+from .office_guard import check_office_parts
+
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
@@ -28,16 +30,13 @@ class OfficeError(ValueError):
 
 
 def _libreoffice():
-    executable = shutil.which('soffice') or shutil.which('soffice.exe')
-    if executable:
-        return executable
     for name in ('PROGRAMFILES', 'PROGRAMFILES(X86)'):
         root = os.environ.get(name)
         if root:
             candidate = Path(root) / 'LibreOffice/program/soffice.exe'
             if candidate.is_file():
                 return str(candidate)
-    return None
+    return shutil.which('soffice') if os.name != 'nt' else None
 
 
 def office_status() -> dict:
@@ -129,6 +128,7 @@ def _validate_docx(data: bytes) -> None:
                 raise OfficeError('Пошкоджений або завеликий Word-документ.')
             if any(item.flag_bits & 1 for item in entries):
                 raise OfficeError('Word-документ захищений паролем.')
+            check_office_parts(archive, OfficeError)
     except (BadZipFile, RuntimeError, OSError) as exc:
         raise OfficeError('Не вдалося прочитати Word-документ.') from exc
 
@@ -170,7 +170,7 @@ def process_documents(documents: list[tuple[str, bytes]], *, pdf: bool = False) 
                 settings.write_text(json.dumps(values), encoding='utf-8')
                 result_path = directory / 'result.json'
                 completed = progress.office_process(
-                    [_powershell(), '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', str(script),
+                    [_powershell(), '-NoProfile', '-NonInteractive', '-File', str(script),
                      '-SettingsPath', str(settings), '-ResultPath', str(result_path)],
                     result_path=result_path, cancel_path=cancel_path, documents=[name for name, _ in documents],
                     capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout,
@@ -202,7 +202,7 @@ def process_documents(documents: list[tuple[str, bytes]], *, pdf: bool = False) 
             if result.get('ok') is True:
                 pages = result.get('pages')
                 if pdf or status['engine'] == 'libreoffice':
-                    import fitz
+                    import pymupdf as fitz
                     path = Path(job['output'])
                     if not path.is_file() or path.stat().st_size > MAX_FILE:
                         raise OfficeError('Редактор не зберіг коректний PDF розміром до 25 МБ.')
@@ -285,7 +285,7 @@ def word_router() -> APIRouter:
             data, media_type = await run_in_threadpool(export_pdf, raw, file.filename or '')
             headers = {'Cache-Control': 'no-store'}
             if media_type == 'application/pdf':
-                import fitz
+                import pymupdf as fitz
                 with fitz.open(stream=data, filetype='pdf') as document:
                     headers['X-Page-Count'] = str(len(document))
             return Response(data, media_type=media_type, headers=headers)

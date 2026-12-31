@@ -33,7 +33,7 @@ def add_review(extracted, parsed):
 
 
 def original_image(data, filename, page=1, rotation=0, max_side=2200, *, max_pages=MAX_PAGES):
-    import fitz
+    import pymupdf as fitz
     from PIL import Image, ImageOps
     suffix = Path(filename).suffix.lower()
     try:

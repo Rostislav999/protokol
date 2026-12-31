@@ -53,7 +53,10 @@ def xml(data: bytes):
     if b"<!DOCTYPE" in data.upper() or b"<!ENTITY" in data.upper():
         raise ValueError("XML із DTD або зовнішніми сутностями не підтримується.")
     try:
-        return ET.fromstring(data, ET.XMLParser(resolve_entities=False, load_dtd=False, no_network=True))
+        root = ET.fromstring(data, ET.XMLParser(resolve_entities=False, load_dtd=False, no_network=True))
+        if root.getroottree().docinfo.doctype:
+            raise ValueError("XML із DTD не підтримується.")
+        return root
     except ET.XMLSyntaxError as exc:
         raise ValueError("Пошкоджений XML у файлі Word або Excel.") from exc
 
@@ -70,6 +73,9 @@ def _parts(data: bytes) -> tuple[dict[str, bytes], list[zipfile.ZipInfo]]:
                 raise ValueError("Файл містить дублікати ZIP-частин.")
             if any(info.flag_bits & 1 for info in infos):
                 raise ValueError("Файл захищений паролем.")
+            if "xl/workbook.xml" in archive.namelist():
+                from .office_guard import check_office_parts
+                check_office_parts(archive)
             return {info.filename: archive.read(info) for info in infos}, infos
     except (zipfile.BadZipFile, RuntimeError, OSError, EOFError) as exc:
         raise ValueError("Завантажте справжній файл DOCX або XLSX.") from exc

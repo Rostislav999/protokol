@@ -14,6 +14,8 @@ from xml.parsers import expat
 from xml.sax.saxutils import escape
 from zipfile import BadZipFile, ZipFile
 
+from .office_guard import check_office_parts
+
 STOP_PHRASE = "Вищезазначена інформація надана замовником."
 MISSING_VALUE = "[НЕ ЗАПОВНЕНО]"
 FIELD_LABELS = {
@@ -261,6 +263,7 @@ def _load(data: bytes) -> _Document:
                 raise TemplateError("Word-документ надто великий після розпакування (максимум 80 МБ).")
             if len(archive.namelist()) != len(set(archive.namelist())):
                 raise TemplateError("Word-документ містить дублікати ZIP-частин.")
+            check_office_parts(archive, TemplateError)
             xml = archive.read("word/document.xml")
     except (BadZipFile, KeyError, OSError, RuntimeError) as exc:
         raise TemplateError("Завантажте справжній файл Word у форматі .docx.") from exc

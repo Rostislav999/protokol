@@ -29,6 +29,10 @@ def run_tesseract(args: list[str], *, executable="tesseract", models_directory: 
     # Some Windows builds cannot open a Cyrillic absolute TESSDATA_PREFIX.
     # Python sets cwd with the Unicode Windows API; Tesseract sees only '.'.
     env["TESSDATA_PREFIX"] = "."
+    if getattr(sys, "frozen", False):
+        executable = Path(sys._MEIPASS) / "tesseract" / "tesseract.exe"
+        if not executable.is_file():
+            raise ValueError("Відсутній комплектний Tesseract.")
     try:
         from app.progress import current, run_process
         runner = run_process if current.get() is not None else subprocess.run

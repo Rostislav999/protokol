@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 import sys
 
-import fitz
+import pymupdf as fitz
 
 DUPLEX_MODES = ('simplex', 'long_edge', 'short_edge')
 MAX_PAGE_PIXELS = 40_000_000

@@ -139,7 +139,7 @@ def check_package(drafts, files, read_file=None):
                     if number:
                         generated[number] = values
                 elif filename.lower().endswith('.pdf'):
-                    import fitz
+                    import pymupdf as fitz
                     with fitz.open(stream=content, filetype='pdf') as document:
                         text = '\n'.join(page.get_text() for page in document)
                         from .protocol_excel import extract_text

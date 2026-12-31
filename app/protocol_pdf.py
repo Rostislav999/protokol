@@ -87,7 +87,7 @@ def _ocr_orientation(image, language: str) -> tuple[str, int]:
 
 def read_protocol_pdf(data: bytes, *, ocr_pages: list[str] | None = None) -> tuple[str, list[str]]:
     """Return native/OCR text plus review messages; never invoke Word or a network."""
-    import fitz
+    import pymupdf as fitz
     from PIL import Image
 
     if not isinstance(data, bytes) or not data or len(data) > MAX_BYTES:

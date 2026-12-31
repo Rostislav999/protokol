@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -47,7 +46,15 @@ def _default_printer() -> str:
 
 
 def _powershell() -> str | None:
-    return shutil.which("powershell.exe")
+    if os.name != "nt":
+        return None
+    import ctypes
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = ctypes.windll.kernel32.GetSystemDirectoryW(buffer, len(buffer))
+    if not 0 < length < len(buffer):
+        return None
+    path = Path(buffer.value) / "WindowsPowerShell/v1.0/powershell.exe"
+    return str(path) if path.is_file() else None
 
 
 def _printer_names() -> list[str]:

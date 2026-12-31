@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
+from .local_http import LocalHTTP
 from .documents import FIELD_LABELS, TemplateError, render_protocol
 from .extraction import extract_text, parse_act
 from .act_review import add_review
@@ -44,7 +45,7 @@ from .workspace import DraftStore, WorkspaceError, workspace_router
 from .storage_lock import DataAccessMiddleware, data_guard
 from .assignment_library import AssignmentLibrary
 
-VERSION = "1.8.9"
+VERSION = "1.9.0"
 LOG = logging.getLogger(__name__)
 MAX_UPLOAD = 25 * 1024 * 1024
 local_tessdata = ROOT / ".local/tessdata"
@@ -326,6 +327,7 @@ def create_app(data_dir: Path | None = None) -> FastAPI:
     app.include_router(tasks_router(manager))
     recorder = Diagnostics(directory)
     app.add_middleware(DiagnosticMiddleware, recorder=recorder)
+    app.add_middleware(LocalHTTP)
     app.include_router(diagnostics_router(app, directory, recorder, manager))
 
     @asynccontextmanager

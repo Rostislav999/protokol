@@ -7,6 +7,8 @@ import re
 import shutil
 from zipfile import BadZipFile, ZipFile
 
+from .office_guard import check_office_parts
+
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
@@ -30,6 +32,7 @@ def _paragraphs(archive):
     names = archive.namelist()
     if len(names) != len(set(names)) or "word/document.xml" not in names:
         raise TemplateError("Некоректна структура Word-шаблону.")
+    check_office_parts(archive, TemplateError)
     for name in sorted(names):
         if _PART.fullmatch(name):
             xml = archive.read(name)

@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "1.8.9"
+  #define AppVersion "1.9.0"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\dist\Protokol"
@@ -30,6 +30,7 @@ UninstallDisplayIcon={app}\Protokol.exe
 CloseApplications=yes
 RestartApplications=no
 SetupLogging=yes
+UninstallLogging=yes
 SetupIconFile=..\app\static\app.ico
 InfoBeforeFile=THIRD_PARTY_NOTICES.md
 
@@ -58,3 +59,63 @@ Filename: "{app}\Protokol.exe"; Description: "Запустить ОЗтаУСЯ"
 
 ; User libraries and numbering live outside {app}. Uninstallation deliberately
 ; leaves %LOCALAPPDATA%\Protokol untouched.
+
+[Code]
+var
+  InstallComplete, RemovalComplete: Boolean;
+
+procedure Audit(const Stage: String);
+begin
+  Log('Protokol version={#AppVersion} time=' +
+    GetDateTimeString('yyyy-mm-dd hh:nn:ss', '-', ':') + ' stage=' + Stage);
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  Audit('setup.initialize');
+  Result := True;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  case CurStep of
+    ssInstall: Audit('setup.install');
+    ssPostInstall: Audit('setup.postinstall');
+    ssDone:
+      begin
+        InstallComplete := True;
+        Audit('setup.done status=success');
+      end;
+  end;
+end;
+
+procedure DeinitializeSetup();
+begin
+  if not InstallComplete then
+    Audit('setup.incomplete see-native-error-or-cancel');
+end;
+
+function InitializeUninstall(): Boolean;
+begin
+  Audit('uninstall.initialize');
+  Result := True;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  case CurUninstallStep of
+    usUninstall: Audit('uninstall.remove');
+    usPostUninstall: Audit('uninstall.postuninstall');
+    usDone:
+      begin
+        RemovalComplete := True;
+        Audit('uninstall.done status=success');
+      end;
+  end;
+end;
+
+procedure DeinitializeUninstall();
+begin
+  if not RemovalComplete then
+    Audit('uninstall.incomplete see-native-error-or-cancel');
+end;

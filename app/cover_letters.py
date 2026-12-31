@@ -151,7 +151,7 @@ def workbook_records(data):
 
 def _document_pages(data, name):
     if name.lower().endswith('.pdf'):
-        import fitz
+        import pymupdf as fitz
         with fitz.open(stream=data, filetype='pdf') as pdf:
             return len(pdf)
     parts, _ = _parts(data)

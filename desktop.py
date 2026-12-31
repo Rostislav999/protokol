@@ -14,6 +14,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
+import secrets
 import socket
 import sys
 import tempfile
@@ -91,9 +92,10 @@ def local_url_allowed(url: str, port: int) -> bool:
         return False
 
 
-def request_json(url: str, payload=None, *, form=False):
+def request_json(url: str, payload=None, *, form=False, token: bytes):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     request = urllib.request.Request(url)
+    request.add_header("X-Protokol-Session", token.decode("ascii"))
     if payload is not None:
         request.data = (urlencode(payload) if form else json.dumps(payload)).encode("utf-8")
         request.add_header("Content-Type", "application/x-www-form-urlencoded" if form else "application/json")
@@ -112,7 +114,9 @@ class LocalServer:
         self.socket.bind(("127.0.0.1", 0))
         self.port = self.socket.getsockname()[1]
         self.url = f"http://127.0.0.1:{self.port}"
-        config = uvicorn.Config(app, host="127.0.0.1", port=self.port, log_config=None, access_log=False)
+        self.token = secrets.token_hex(32).encode("ascii")
+        app.state.desktop_token = self.token
+        config = uvicorn.Config(app, proxy_headers=False, host="127.0.0.1", port=self.port, log_config=None, access_log=False)
         self.server = uvicorn.Server(config)
         self.thread = threading.Thread(target=self.server.run, kwargs={"sockets": [self.socket]}, daemon=True)
 
@@ -124,7 +128,7 @@ class LocalServer:
                 if not self.thread.is_alive():
                     raise RuntimeError("Локальний сервер зупинився під час запуску.")
                 if self.server.started:
-                    health = request_json(self.url + "/api/health")
+                    health = request_json(self.url + "/api/health", token=self.token)
                     if health.get("status") == "ok":
                         return self
                 time.sleep(0.1)
@@ -148,16 +152,16 @@ class LocalServer:
 
 def check_application(server: LocalServer) -> bytes:
     """Prove the installed templates, routes, and Excel writer work together."""
-    health = request_json(server.url + "/api/health")
+    health = request_json(server.url + "/api/health", token=server.token)
     if not (health.get("local_processing") and health.get("ocr_installed") and health.get("templates", 0) >= 22):
         raise RuntimeError("Не пройдено перевірку комплектності програми.")
     preview = request_json(server.url + "/api/excel/from-act", {
         "common": {"supplier": "код ЄДРПОУ: 00001234"},
         "items": [{"protocol_number": "desktop-check", "protocol_date": "2026-10-30", "product_name": "Перевірка"}],
-    })
+    }, token=server.token)
     result = request_json(server.url + "/api/excel/generate", {
         "payload": json.dumps({"confirmed": True, "records": preview["records"]}),
-    }, form=True)
+    }, form=True, token=server.token)
     workbook = base64.b64decode(result["workbook_base64"], validate=True)
     with ZipFile(BytesIO(workbook)) as archive:
         from lxml import etree
@@ -174,10 +178,25 @@ def check_application(server: LocalServer) -> bytes:
     return workbook
 
 
+def restrict_profile(profile, server):
+    from PySide6.QtWebEngineCore import QWebEngineUrlRequestInterceptor
+
+    class LocalRequests(QWebEngineUrlRequestInterceptor):
+        def interceptRequest(self, info):
+            if not local_url_allowed(info.requestUrl().toString(), server.port):
+                info.block(True)
+            elif info.requestUrl().scheme() == "http":
+                info.setHttpHeader(b"X-Protokol-Session", server.token)
+
+    interceptor = LocalRequests(profile)
+    profile.setUrlRequestInterceptor(interceptor)
+    return interceptor
+
+
 def run_window(server: LocalServer, *, smoke_workbook: bytes | None = None) -> int:
     from PySide6.QtCore import QTimer, QUrl, Qt
     from PySide6.QtGui import QIcon
-    from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineUrlRequestInterceptor
+    from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings
     from PySide6.QtWebEngineWidgets import QWebEngineView
     from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox
 
@@ -191,13 +210,7 @@ def run_window(server: LocalServer, *, smoke_workbook: bytes | None = None) -> i
     profile = QWebEngineProfile(application)  # Off the record: no persistent browsing history.
     profile.setHttpCacheType(QWebEngineProfile.HttpCacheType.MemoryHttpCache)
 
-    class LocalRequests(QWebEngineUrlRequestInterceptor):
-        def interceptRequest(self, info):
-            if not local_url_allowed(info.requestUrl().toString(), server.port):
-                info.block(True)
-
-    interceptor = LocalRequests(profile)
-    profile.setUrlRequestInterceptor(interceptor)
+    interceptor = restrict_profile(profile, server)
     children = []
 
     class Page(QWebEnginePage):

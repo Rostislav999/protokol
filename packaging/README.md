@@ -12,13 +12,15 @@ needed only for the existing direct-to-printer feature.
 `.github/workflows/windows-installer.yml` runs on relevant pushes to `main` or
 `build/windows-*` branches, or manually with **Run workflow**. A build branch
 can produce a reviewable installer before merging changes. It builds on Windows Server 2022 with x64 Python
-3.12.10, 7-Zip and Inno Setup 6 supplied by the hosted runner. Application and
+3.13.17, 7-Zip and Inno Setup 6 supplied by the hosted runner. Application and
 build packages are pinned with SHA-256 hashes in `requirements-windows-build.lock`.
 That lock preserves the application dependency versions in `requirements.lock`.
 
 Only a successful workflow uploads **Protokol-Windows-Installer**. It contains
-`Protokol-Setup-1.8.9-win64.exe`, `SHA256SUMS.txt`, and
-`windows-validation.json`. The artifact remains available for 30 days.
+`Protokol-Setup-1.9.0-win64.exe`, `SHA256SUMS.txt`, `windows-validation.json`, the CycloneDX inventory
+`sbom.cdx.json`, the vendor inventory `ocr.spdx.json`, verified input wheels
+`windows-inputs.json`, the staged and installed file map `payload.json`,
+`generated-by-inno.json`, `authenticode.json` and `installer-events.jsonl`. The artifact remains available for 30 days.
 This workflow does not publish a GitHub release or sign the installer.
 
 Version 1.8 improves sampling-act table extraction and row-count checks, adds
@@ -49,26 +51,27 @@ templates, cancellable import jobs, technical reports and keyboard shortcuts.
 The native workspace check opens independent packages, restores a selected
 letter revision, cancels a worker and verifies an active package after reload.
 
-The build verifies the Tesseract download against the SHA-256 published by
-Microsoft winget, extracts it without executing its installer, and bundles all
+The build verifies the Tesseract download and the upstream SPDX manifest against pinned
+SHA-256 values from the official Tesseract release, extracts it without executing its installer, and bundles all
 its sibling DLLs. `scripts/build_windows.py` documents the exact upstream URL
 and checksum. It preserves the upstream notices and packages Python/Qt/package
 licenses and the application's exact source archive.
 
 ## Local build (Windows x64)
 
-The build machine needs Python 3.12, Git, 7-Zip and Inno Setup 6. These tools are
+The build machine needs Python 3.13, Git, 7-Zip and Inno Setup 6. These tools are
 only build prerequisites. Use a clean Windows VM/profile, since validation
 performs a real installation and uninstallation with shortcuts and registry
 entries. The script refuses to run if Protokol is already installed. From the
 existing checkout:
 
 ```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --require-hashes -r requirements-windows-build.lock
+py -3.13 -m venv .venv
+New-Item -ItemType Directory -Force build/windows | Out-Null
+.\.venv\Scripts\python.exe -m pip --isolated install --only-binary=:all: --report build/windows/pip-report.json --require-hashes -r requirements-windows-build.lock
 $env:PYTHONUTF8 = "1"
 $env:PYTHONIOENCODING = "utf-8"
-.\.venv\Scripts\python.exe scripts/build_windows.py --version 1.8.9
+.\.venv\Scripts\python.exe scripts/build_windows.py --version 1.9.0
 ```
 
 Generated files go under ignored `build/` and `dist/`. Do not add `.venv`, user
@@ -103,3 +106,23 @@ For a GUI smoke test in a headless developer environment,
 The Qt shared libraries remain separate files to allow replacement with
 compatible builds. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the
 licenses bundled with the installer for component licenses and source locations.
+
+
+## Security review and logging
+
+Build in a fresh virtual environment. PowerShell 7 is required on the build
+machine for read-only Windows signature checks. Untrusted and absent signatures
+are reported for security review. A hash mismatch fails the build. No certificate
+is provisioned. CI success alone does not authorize deployment.
+
+The Inno Setup log in the user's temporary directory contains native diagnostics
+and timestamped `Protokol version=... stage=...` records. The same applies to
+uninstallation. The build records UTC timestamps, process exit codes, timeouts
+and Windows launch errors separately in installer-events.jsonl. Never publish
+user installation logs without removing paths and other identifying information.
+If Windows blocks process creation, no Inno Setup log may exist.
+
+The desktop API requires a per-process token. The browser launcher uses
+loopback and origin controls but does not provide OS-user isolation. Automated
+Word conversion respects the configured PowerShell policy. If blocked, consult
+IT and keep the policy unchanged. Direct Word output remains available.

@@ -14,6 +14,8 @@ from xml.parsers import expat
 from xml.sax.saxutils import escape
 from zipfile import BadZipFile, ZipFile
 
+from .office_guard import check_office_parts
+
 from lxml import etree
 
 from .documents import MISSING_VALUE, TemplateError, _Paragraph, _Text, _replace_range, _tag_end, _text_offsets
@@ -156,6 +158,7 @@ def _load(data: bytes) -> _Assignment:
                 raise TemplateError("Word-шаблон завдання надто великий після розпакування.")
             if len(archive.namelist()) != len(set(archive.namelist())):
                 raise TemplateError("Word-шаблон містить дублікати ZIP-частин.")
+            check_office_parts(archive, TemplateError)
             xml = archive.read("word/document.xml")
     except (BadZipFile, KeyError, OSError, RuntimeError) as exc:
         raise TemplateError("Завантажте справжній Word-шаблон завдання у форматі .docx.") from exc

@@ -21,22 +21,31 @@ import time
 import urllib.request
 from zipfile import ZipFile
 
+if __package__:
+    from . import release_evidence as evidence
+    from .prepare_ocr import CHECKSUMS, prepare_models
+else:
+    import release_evidence as evidence
+    from prepare_ocr import CHECKSUMS, prepare_models
+
 ROOT = Path(__file__).resolve().parents[1]
 STAGE = ROOT / "build/windows"
 TESSERACT_URL = (
-    "https://github.com/UB-Mannheim/tesseract/releases/download/"
-    "v5.4.0.20240606/tesseract-ocr-w64-setup-5.4.0.20240606.exe"
+    "https://github.com/tesseract-ocr/tesseract/releases/download/"
+    "5.5.6/tesseract-ocr-w64-setup-5.5.6.20261219.exe"
 )
-# Published independently by Microsoft winget-pkgs:
-# manifests/u/UB-Mannheim/TesseractOCR/5.4.0.20240606/
-# UB-Mannheim.TesseractOCR.installer.yaml
-TESSERACT_SHA256 = "c885fff6998e0608ba4bb8ab51436e1c6775c2bafc2559a19b423e18678b60c9"
+# GitHub release digests for the upstream installer and the separately published SPDX inventory.
+TESSERACT_SHA256 = "094084a2c183be3b2d834ae5e15a942ebb85695ea164b1364e50d650c931d7e8"
+OCR_SPDX_SHA256 = "a6c07334b7b1c1ace36bf34e449d35eb6425d49f344f92d506df080050ed9bc7"
 MAX_DOWNLOAD = 100 * 1024 * 1024
 
 
 def digest(path: Path) -> str:
     with path.open("rb") as stream:
-        return sha256(stream.read()).hexdigest()
+        value = sha256()
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            value.update(block)
+        return value.hexdigest()
 
 
 def download_verified(url: str, path: Path, expected: str) -> None:
@@ -72,6 +81,22 @@ def find_tool(name: str, candidates: list[Path]) -> str:
     raise RuntimeError(f"Build tool {name} is missing. Use the Windows installer GitHub Actions workflow.")
 
 
+def verify_ocr(root: Path) -> None:
+    manifest = root / "doc/sbom.spdx.json"
+    if digest(manifest) != OCR_SPDX_SHA256:
+        raise RuntimeError("Unexpected upstream Tesseract inventory.")
+    files = json.loads(manifest.read_bytes())["files"]
+    expected = {f["fileName"]: c["checksumValue"] for f in files for c in f["checksums"]
+                if c["algorithm"] == "SHA256" and f["fileName"].lower().endswith(".dll")}
+    # INetC is an NSIS download plug-in under $PLUGINSDIR, never a runtime library.
+    expected.pop("./INetC.dll", None)
+    expected["./tesseract.exe"] = next(c["checksumValue"] for f in files if f["fileName"] == "./tesseract.exe"
+                                       for c in f["checksums"] if c["algorithm"] == "SHA256")
+    actual = {"./" + p.name: digest(p) for p in [root / "tesseract.exe", *root.glob("*.dll")]}
+    if expected != actual:
+        raise RuntimeError("Tesseract runtime does not match its SPDX inventory.")
+
+
 def prepare_tesseract() -> Path:
     seven_zip = find_tool("7z", [Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "7-Zip/7z.exe"])
     archive = STAGE / "downloads/tesseract-installer.exe"
@@ -84,6 +109,7 @@ def prepare_tesseract() -> Path:
             raise RuntimeError("Unexpected Tesseract distribution layout.")
         if not (extracted / "doc/LICENSE").is_file():
             raise RuntimeError("Tesseract license is missing from its distribution.")
+        verify_ocr(extracted)
         if destination.exists():
             shutil.rmtree(destination)
         destination.mkdir()
@@ -99,7 +125,9 @@ def prepare_tesseract() -> Path:
 
 def collect_licenses() -> None:
     destination = STAGE / "licenses"
-    destination.mkdir(parents=True, exist_ok=True)
+    if destination.exists():
+        shutil.rmtree(destination)
+    destination.mkdir(parents=True)
     inventory = []
     for distribution in metadata.distributions():
         name = distribution.metadata.get("Name", "unknown")
@@ -165,6 +193,15 @@ def require_clean_install_profile() -> None:
 
 def build(version: str) -> Path:
     require_clean_install_profile()
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    if os.getenv("GITHUB_SHA", revision) != revision:
+        raise RuntimeError("Checkout revision mismatch.")
+    subprocess.run(["git", "diff", "--exit-code", "--quiet", "HEAD"], check=True, cwd=ROOT)
+    if subprocess.check_output(["git", "ls-files", "--others", "--", "assets", "app/static"], cwd=ROOT):
+        raise RuntimeError("Untracked payload inputs.")
+    lock = ROOT / "requirements-windows-build.lock"
+    wheels = evidence.verified_wheels(lock, STAGE / "pip-report.json")
+    prepare_models(ROOT / "assets/tessdata", download=False)
     prepare_tesseract()
     collect_licenses()
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
@@ -177,14 +214,24 @@ def build(version: str) -> Path:
         Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Inno Setup 6/ISCC.exe",
     ])
     output = ROOT / "dist/installer"
+    if output.exists() and any(output.iterdir()):
+        raise RuntimeError("Use a clean dist/installer folder to avoid stale releases.")
     output.mkdir(parents=True, exist_ok=True)
+    payload = evidence.manifest(binary.parent)
+    events = STAGE / "installer-events.jsonl"
+    events.write_bytes(b"")
+    evidence.write_json(output / "payload.json", payload)
+    evidence.write_json(output / "windows-inputs.json", wheels)
+    evidence.write_json(output / "sbom.cdx.json", evidence.sbom(
+        version, revision, platform.python_version(), wheels, TESSERACT_URL, TESSERACT_SHA256, CHECKSUMS, payload))
+    shutil.copy2(STAGE / "tesseract/doc/sbom.spdx.json", output / "ocr.spdx.json")
     subprocess.run([compiler, f"/DAppVersion={version}", f"/DSourceDir={binary.parent}",
                     f"/DOutputDir={output}", str(ROOT / "packaging/protokol.iss")], cwd=ROOT, check=True)
     installer = output / f"Protokol-Setup-{version}-win64.exe"
     with tempfile.TemporaryDirectory(prefix="protokol-install-") as temporary:
         installed = Path(temporary) / "Протокол з пробілами"
-        subprocess.run([str(installer), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
-                        f"/DIR={installed}", f"/LOG={STAGE / 'install.log'}"], check=True, timeout=240)
+        evidence.run_logged(events, "install", [str(installer), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
+                        f"/DIR={installed}", f"/LOG={STAGE / 'install.log'}"], timeout=240)
         preserved = STAGE / "installed-check/data/preserve-user-data.txt"
         preserved.parent.mkdir(parents=True, exist_ok=True)
         preserved.write_text("Keep library and numbering on uninstall.", encoding="utf-8")
@@ -201,6 +248,23 @@ def build(version: str) -> Path:
             default_marker = Path(marker.name)
         try:
             try:
+                evidence.check_registration(installed)
+                generated = evidence.check_install(installed, payload)
+                evidence.write_json(output / "generated-by-inno.json", generated)
+                evidence.run_logged(events, "signatures", [
+                    "pwsh.exe", "-NoProfile", "-NonInteractive", "-File",
+                    str(ROOT / "scripts/check_windows_signatures.ps1"), "-Installed", str(installed),
+                    "-Installer", str(installer), "-Report", str(output / "authenticode.json"),
+                    "-Compiler", compiler, "-Extractor", find_tool("7z", [Path(os.environ["ProgramFiles"]) / "7-Zip/7z.exe"]),
+                    "-Python", sys.executable], timeout=900)
+                signed = json.loads((output / "authenticode.json").read_text(encoding="utf-8-sig"))
+                signatures = {r["file"]: r for r in signed}
+                for name, item in {**payload, **generated}.items():
+                    if name.lower().endswith((".exe", ".dll", ".pyd", ".ocx")):
+                        if signatures[name]["sha256"] != item["sha256"]:
+                            raise RuntimeError("Missing or inconsistent signature inventory: " + name)
+                if signatures["installer"]["sha256"] != digest(installer):
+                    raise RuntimeError("Installer changed during verification.")
                 check_bundle(installed / "Protokol.exe", STAGE / "installed-check", window=False)
                 latest_backup = max(upgrade_backups.glob("backup-*.zip"), key=lambda path: path.stat().st_mtime)
                 with ZipFile(latest_backup) as archive:
@@ -208,32 +272,48 @@ def build(version: str) -> Path:
                         raise RuntimeError("The upgrade backup did not include the large existing data file.")
                 check_bundle(installed / "Protokol.exe", STAGE / "installed-check", window=True)
             finally:
-                subprocess.run([str(installed / "unins000.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
-                               check=True, timeout=120)
+                evidence.run_logged(events, "uninstall", [
+                    str(installed / "unins000.exe"), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+                    f"/LOG={STAGE / 'uninstall.log'}"], timeout=120)
                 deadline = time.monotonic() + 60
                 while installed.exists() and time.monotonic() < deadline:
                     time.sleep(0.25)
                 if installed.exists():
                     raise RuntimeError("The test installation was not fully removed.")
+            require_clean_install_profile()
             if not preserved.is_file() or not default_marker.is_file() or large_data.stat().st_size != large_size:
                 raise RuntimeError("Uninstall removed persistent user data.")
         finally:
             default_marker.unlink(missing_ok=True)
-    checksum = digest(installer)
-    (output / "SHA256SUMS.txt").write_text(f"{checksum}  {installer.name}\n", encoding="ascii")
-    (output / "windows-validation.json").write_text(json.dumps({
-        "version": version, "installer": installer.name, "sha256": checksum,
-        "checks": ["bundled OCR and Excel", "native window and file download", "silent installation",
+    shutil.copy2(events, output / events.name)
+    for filename, stage in (("install.log", "setup.done"), ("uninstall.log", "uninstall.done")):
+        raw = (STAGE / filename).read_bytes().replace(b"\x00", b"")
+        if f"stage={stage} status=success".encode("ascii") not in raw:
+            raise RuntimeError(f"Missing completion event in {filename}")
+    evidence.finalize(output, installer, {
+        "version": version, "installer": installer.name, "commit": revision,
+        "python": platform.python_version(), "pyinstaller": metadata.version("pyinstaller"),
+        "lock_sha256": digest(lock), "wheel_count": len(wheels), "payload_files": len(payload),
+        "payload_bytes": sum(f["size"] for f in payload.values()),
+        "signature_counts": {status: sum(r["status"] == status for r in signed)
+                             for status in sorted({r["status"] for r in signed})},
+        "application_signature": signatures["Protokol.exe"]["status"],
+        "installer_signature": signatures["installer"]["status"],
+        "tools": {k: {"version": v["version"], "sha256": v["sha256"]} for k, v in signatures.items()
+                  if k.startswith("build/")},
+        "checks": ["locked Windows wheels", "OCR vendor SPDX", "bundled OCR and Excel",
+                   "native window and file download", "silent installation", "per-user registration and cleanup", "installed payload SHA-256",
+                   "Authenticode inventory (not a trust approval)", "install and uninstall completion events",
                    "installed startup and automatic backup with more than 512 MiB of existing data",
                    "installed OCR and Excel", "installed native window and download", "uninstall preserves user data"],
-    }, indent=2), encoding="utf-8")
+    })
     return installer
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prepare-only", action="store_true", help="Verify and stage the private Tesseract distribution.")
-    parser.add_argument("--version", default="1.8.9")
+    parser.add_argument("--version", default="1.9.0")
     args = parser.parse_args(argv)
     if os.name != "nt" or platform.machine().lower() not in ("amd64", "x86_64"):
         parser.error("Build on 64-bit Windows; use the Windows installer GitHub Actions workflow.")

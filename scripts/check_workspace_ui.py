@@ -733,7 +733,7 @@ def main() -> int:
     from PySide6.QtWebEngineWidgets import QWebEngineView
     from PySide6.QtWidgets import QApplication
     from app.main import create_app
-    from desktop import LocalServer
+    from desktop import LocalServer, restrict_profile
 
     application = QApplication([])
     result = {"ok": False, "error": "Workspace UI timed out"}
@@ -799,6 +799,7 @@ def main() -> int:
             return original_act_processor(files, options)
         app.state.tasks.processors['act'] = cancellable_fixture
         with LocalServer(app) as server:
+            interceptor = restrict_profile(profile, server)
             view.setUrl(QUrl(server.url)); view.show()
             code = application.exec()
         view.close(); page.deleteLater()
