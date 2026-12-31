@@ -1,0 +1,138 @@
+name: Verify published Windows installer 1.9.0
+on:
+  push:
+    branches: [audit/installer-190]
+    paths: [.github/workflows/verify-installer-190.yml]
+
+# Only read the already built artifact. No checkout, rebuild, execution or upload.
+permissions:
+  actions: read
+
+jobs:
+  verify:
+    if: github.repository == 'Rostislav999/protokol'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - name: Retrieve original artifact from run 52951241555
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir input
+          if ! gh api repos/Rostislav999/protokol/actions/artifacts/18324503949/zip > input/installer.zip 2>fetch.log; then
+            echo "::error::GitHub artifact retrieval failed"
+            exit 1
+          fi
+          echo "8af13e416ca8ca93a8128642120783bf9e668201afd520a625cdfcc04ac171d7  input/installer.zip" | sha256sum -c -
+          echo "::notice title=Archive SHA256::Verified 8af13e416ca8ca93a8128642120783bf9e668201afd520a625cdfcc04ac171d7"
+      - name: Check setup and installation records against the original hashes
+        shell: python {0}
+        run: |
+          import hashlib, json, re, zipfile
+          from pathlib import Path
+
+          def check(condition, description):
+              if not condition:
+                  raise SystemExit("::error::" + description)
+
+          exe = 'Protokol-Setup-1.9.0-win64.exe'
+          expected = {
+              'installer-events.jsonl': '1c6f403736a1cacede58e650e38002b1193b8b265c4630b3aebab09bbae763d4',
+              'Protokol-Setup-1.9.0-win64.exe': '245f9a0b8fbcb4b74dc209a339ddde9330cf6702b12d5f42163b619b14c14bb2',
+              'sbom.cdx.json': '385239227eaf4e97e7e1225b3fcb52db4e2b9a06fb2d71d76932feb165b85b47',
+              'windows-validation.json': '3a2f47ca14147bc86c0fa1a752934312e8fabf1e881f8242cd02ff53a71d588b',
+              'payload.json': '3b05c27820b45727e63749d35d589e63dc4523cbee2690c7687aee650987ebe4',
+              'windows-inputs.json': '5b3e32bced2f5735d389d1068da54940cc7e922323465d219b12884123e9efc5',
+              'ocr.spdx.json': 'a6c07334b7b1c1ace36bf34e449d35eb6425d49f344f92d506df080050ed9bc7',
+              'authenticode.json': 'bc9f02b5a95bddcce5fba639663d2616ae8abab75dffe9e6d211bbe9b73e370c',
+              'generated-by-inno.json': 'fe65856041388e0a6975ab3ddc9de021e1e6797ae389804e535644100a515c09',
+          }
+          with zipfile.ZipFile('input/installer.zip') as archive:
+              check(len(archive.infolist()) == 10 and set(archive.namelist()) == set(expected) | {'SHA256SUMS.txt'}, 'Unexpected ZIP entries')
+              check(sum(f.file_size for f in archive.infolist()) < 400 * 1024**2, 'Unexpected ZIP expansion')
+              sums = archive.read('SHA256SUMS.txt').decode('utf-8-sig').splitlines()
+              check(sorted(sums) == sorted(f'{v}  {k}' for k, v in expected.items()), 'Different SHA256SUMS')
+              for name, digest in expected.items():
+                  data = archive.read(name)
+                  check(hashlib.sha256(data).hexdigest() == digest, 'Member hash mismatch')
+                  if name == exe:
+                      Path('input', exe).write_bytes(data)
+                      manifest = re.search(rb'<requestedExecutionLevel\b[^>]*level="([a-zA-Z]+)"', data[:2**22])
+                      level = manifest[1].decode() if manifest else 'unconfirmed'
+                      print(f'::notice title=Setup::bytes={len(data)}, sha256={digest}, executionLevel={level}')
+              def read(name):
+                  return json.loads(archive.read(name))
+
+              report = read('windows-validation.json')
+              check(report['commit'] == '775de2786aa0021d2fd0c4ba8d3ba04cee6c2af5' and report['sha256'] == expected[exe], 'Build identity mismatch')
+              payload = read('payload.json')
+              sbom = {c['name']: c['hashes'][0]['content'] for c in read('sbom.cdx.json')['components'] if c['bom-ref'].startswith('payload:')}
+              check(sbom == {k: v['sha256'] for k, v in payload.items()}, 'SBOM vs payload mismatch')
+              signatures = {r['file']: r for r in read('authenticode.json')}
+              check(signatures['installer']['sha256'] == expected[exe], 'Setup inventory mismatch')
+              for name, record in {**payload, **read('generated-by-inno.json')}.items():
+                  if name.lower().endswith(('.exe', '.dll', '.pyd', '.ocx')):
+                      check(signatures[name]['sha256'] == record['sha256'], 'PE inventory mismatch')
+              print(f"::notice title=Manifest consistency::9 member hashes, {len(sbom)} payload records, {len(signatures)} signature records. App={signatures['Protokol.exe']['status']}")
+              ends = [json.loads(s) for s in archive.read('installer-events.jsonl').splitlines() if s.strip()]
+              for stage in ('install', 'uninstall'):
+                  row, = [r for r in ends if r['event'] == 'end' and r['stage'] == stage]
+                  print(f"::notice title=Original {stage}::UTC={row['utc']} exit={row['code']} elapsed={row['elapsed']}s")
+                  check(row['code'] == 0, 'Non-zero recorded exit')
+      - name: Inspect Authenticode without launching Setup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $file = Get-Item -LiteralPath 'input/Protokol-Setup-1.9.0-win64.exe'
+          $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
+          $stamp = $null -ne $sig.TimeStamperCertificate
+          Write-Host "::notice title=Windows Authenticode::Setup=$($sig.Status) timestamp=$stamp version=$($file.VersionInfo.FileVersion)"
+          if ($sig.Status -notin 'NotSigned','Valid') { throw 'Unexpected signature status' }
+      - name: Check availability of local-only Microsoft Defender scan
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try {
+            $status = Get-MpComputerStatus -ErrorAction Stop
+            $pref = Get-MpPreference -ErrorAction Stop
+          } catch {
+            Write-Host "::warning::Microsoft Defender unavailable on this runner. Scan not performed."
+            exit 0
+          }
+          if (!$status.AntivirusEnabled -or !$status.AMServiceEnabled -or $status.AMRunningMode -ne 'Normal') {
+            Write-Host "::warning::No active Microsoft Defender antivirus on this runner. Scan not performed."
+            exit 0
+          }
+          if ($pref.SubmitSamplesConsent -ne 2 -or $pref.MAPSReporting -ne 0) {
+            Write-Host "::warning::Local-only Defender scanning not guaranteed. No custom scan requested."
+            exit 0
+          }
+          $dir = (Resolve-Path 'input').Path
+          Start-MpScan -ScanType CustomScan -ScanPath $dir -ErrorAction Stop
+          $hits = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { ($_.Resources -join ' ').Contains($dir) })
+          Write-Host "::notice title=Microsoft Defender::definitions=$($status.AntivirusSignatureVersion) matching detections=$($hits.Count)"
+          if ($hits.Count -or @(Get-ChildItem $dir -File).Count -ne 2) { throw 'Review scan result' }
+      - name: Local antivirus check of the ZIP and standalone installer
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull clamav/clamav:stable
+          image=$(docker image inspect --format '{{index .RepoDigests 0}}' clamav/clamav:stable)
+          echo "::notice title=Scanner image::$image"
+          scanner=(docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges
+            --tmpfs /tmp:rw,noexec,nosuid,size=1800m -v "$PWD/input:/input:ro" --entrypoint clamscan "$image")
+          version=$("${scanner[@]}" --version)
+          echo "::notice title=ClamAV::$version"
+          status=0
+          "${scanner[@]}" --max-filesize=400M --max-scansize=1800M /input/installer.zip /input/Protokol-Setup-1.9.0-win64.exe > scan.log 2> scan-errors.log || status=$?
+          cat scan.log scan-errors.log
+          summary=$(grep -E '^(Known viruses|Scanned files|Infected files|Data scanned|Data read|Total errors):' scan.log | paste -sd ',' - || true)
+          echo "::notice title=ClamAV scan::exit=$status, $summary"
+          [ "$status" = 0 ] && [ "$(grep -c '^/input/.*: OK$' scan.log)" = 2 ] || exit 1
